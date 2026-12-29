@@ -12,6 +12,7 @@ import numpy as np
 
 from .layers import Layer, ScanParams
 from .laser import path_lengths, layer_scan_time
+from .simulation import ThermalParams, simulate_layer
 
 
 def _params(items) -> list[float] | None:
@@ -19,10 +20,18 @@ def _params(items) -> list[float] | None:
     return [p.power, p.speed] if p else None
 
 
-def preview_data(layers: list[Layer], every: int = 1, decimals: int = 3, jump_speed: float | None = None) -> dict:
+def preview_data(
+    layers: list[Layer],
+    every: int = 1,
+    decimals: int = 3,
+    jump_speed: float | None = None,
+    layer_thickness: float | None = None,
+    thermal_params: ThermalParams | None = None,
+) -> dict:
     """Layer geometry as plain JSON-ready data (every `every`-th layer).
 
     With `jump_speed` (mm/s) and laser params on the layers, scan times are included.
+    With both `jump_speed` and `layer_thickness`, per-layer thermal estimates are included.
     """
     if every < 1:
         raise ValueError(f"every must be >= 1, got {every!r}")
@@ -50,6 +59,18 @@ def preview_data(layers: list[Layer], every: int = 1, decimals: int = 3, jump_sp
             "jump_mm": lengths.jump,
             "time_s": _time_or_none(layer, jump_speed),
         }
+        thermal = None
+        if jump_speed is not None and layer_thickness is not None:
+            tmap = simulate_layer(layer, layer_thickness, jump_speed, params=thermal_params, grid_max_cells=32)
+            thermal = tmap.to_dict()
+            if tmap.total_energy_j > 0:
+                ny, nx = tmap.shape
+                peak = max(float(tmap.temp_rise_c.max()), 1e-6)
+                norm = np.clip(np.round(255.0 * tmap.temp_rise_c / peak), 0, 255).astype(np.uint8)
+                thermal["bounds"] = [round(v, 3) for v in tmap.bounds]
+                thermal["nx"] = nx
+                thermal["ny"] = ny
+                thermal["grid"] = norm.ravel().tolist()
         out.append(
             {
                 "z": round(float(layer.z), 6),
@@ -57,6 +78,7 @@ def preview_data(layers: list[Layer], every: int = 1, decimals: int = 3, jump_sp
                 "hatches": hatches,
                 "params": {"contour": _params(layer.contours), "hatch": _params(layer.hatches)},
                 "stats": stats,
+                "thermal": thermal,
             }
         )
 
@@ -80,14 +102,30 @@ def _time_or_none(layer: Layer, jump_speed: float | None) -> float | None:
 
 
 def write_preview(
-    layers: list[Layer], path: str, title: str = "XeroForm preview", every: int = 1, jump_speed: float | None = None
+    layers: list[Layer],
+    path: str,
+    title: str = "Tenth Slicer preview",
+    every: int = 1,
+    jump_speed: float | None = None,
+    layer_thickness: float | None = None,
+    thermal_params: ThermalParams | None = None,
 ) -> None:
     """Write an interactive HTML preview of `layers` to `path`.
 
     every      : keep every n-th layer only, to keep the file small for big parts.
     jump_speed : laser-off speed (mm/s); enables the scan-time estimates.
+    layer_thickness : layer thickness (mm); with jump_speed enables thermal estimates.
     """
-    data = json.dumps(preview_data(layers, every=every, jump_speed=jump_speed), separators=(",", ":"))
+    data = json.dumps(
+        preview_data(
+            layers,
+            every=every,
+            jump_speed=jump_speed,
+            layer_thickness=layer_thickness,
+            thermal_params=thermal_params,
+        ),
+        separators=(",", ":"),
+    )
     page = _TEMPLATE.replace("__TITLE__", html.escape(title)).replace("__DATA__", data.replace("</", "<\\/"))
     with open(path, "w", encoding="utf-8", newline="\n") as f:
         f.write(page)
@@ -165,6 +203,7 @@ _TEMPLATE = r"""<!doctype html>
     <label><input type="checkbox" id="showHatches" checked><span class="swatch" style="background:var(--hatch)"></span>Hatches</label>
     <label><input type="checkbox" id="showTravel"><span class="swatch" style="background:var(--travel)"></span>Travel moves</label>
     <label><input type="checkbox" id="scanOrder">Scan order</label>
+    <label><input type="checkbox" id="showThermal">Thermal est.</label>
   </div>
 </footer>
 <script type="application/json" id="data">__DATA__</script>
@@ -175,7 +214,7 @@ _TEMPLATE = r"""<!doctype html>
   const ctx = canvas.getContext("2d");
   const slider = document.getElementById("slider");
   const $ = id => document.getElementById(id);
-  const toggles = ["showContours", "showHatches", "showTravel", "scanOrder"].map($);
+  const toggles = ["showContours", "showHatches", "showTravel", "scanOrder", "showThermal"].map($);
   const [bx0, by0, bx1, by1] = D.bounds;
   let view = null, idx = 0, colors = {}, userMoved = false;  // refit on resize until the user zooms/pans
 
@@ -218,6 +257,28 @@ _TEMPLATE = r"""<!doctype html>
     ctx.fillRect(X(bx0), Y(by1), (bx1 - bx0) * view.s, (by1 - by0) * view.s);
 
     const H = L.hatches, n = H.length / 4;
+    if (L.thermal && L.thermal.grid && toggles[4].checked) {
+      const th = L.thermal, [tx0, ty0, tx1, ty1] = th.bounds;
+      const off = document.createElement("canvas");
+      off.width = th.nx; off.height = th.ny;
+      const octx = off.getContext("2d");
+      const img = octx.createImageData(th.nx, th.ny);
+      for (let gy = 0; gy < th.ny; gy++) {
+        for (let gx = 0; gx < th.nx; gx++) {
+          const v = th.grid[(th.ny - 1 - gy) * th.nx + gx] / 255;
+          const idx4 = (gy * th.nx + gx) * 4;
+          img.data[idx4] = Math.round(60 + 195 * Math.min(1, v * 1.4));
+          img.data[idx4 + 1] = Math.round(30 + 205 * Math.max(0, v * 1.2 - 0.15));
+          img.data[idx4 + 2] = Math.round(130 * Math.max(0, 1 - v * 1.3));
+          img.data[idx4 + 3] = Math.round(v > 0.03 ? 40 + 185 * v : 0);
+        }
+      }
+      octx.putImageData(img, 0, 0);
+      ctx.save();
+      ctx.imageSmoothingEnabled = true;
+      ctx.drawImage(off, X(tx0), Y(ty1), (tx1 - tx0) * view.s, (ty1 - ty0) * view.s);
+      ctx.restore();
+    }
     if (toggles[2].checked) {
       // laser-off jumps in scan order: contours first, then hatches (as exported)
       const runs = L.contours.map(c => [c.pts[0], c.pts[1], c.pts[c.pts.length - 2], c.pts[c.pts.length - 1]]);
@@ -287,6 +348,8 @@ _TEMPLATE = r"""<!doctype html>
       ["Travel", `${L.stats.jump_mm.toFixed(0)} mm`],
       ["Layer time", fmtTime(L.stats.time_s)],
       ["Total time", fmtTime(D.total_time_s)],
+      ["Peak est. temp", L.thermal && L.thermal.total_energy_j > 0 ? `${L.thermal.peak_temp_c.toFixed(0)} °C` : null],
+      ["Layer energy", L.thermal && L.thermal.total_energy_j > 0 ? `${L.thermal.total_energy_j.toFixed(2)} J` : null],
       ["Outline laser", fmtParams(L.params.contour)],
       ["Fill laser", fmtParams(L.params.hatch)],
       ["Footprint", `${(bx1 - bx0).toFixed(1)} × ${(by1 - by0).toFixed(1)} mm`],

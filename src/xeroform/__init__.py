@@ -13,6 +13,7 @@ from .pipeline import slice_file
 from .layers import Layer, Contour, Hatch, ScanParams
 from .laser import LaserSettings, estimate_scan_time
 from .preview import write_preview
+from .simulation import BuildThermalSummary, LayerThermalMap, ThermalParams, simulate_layer, summarize_build_thermal
 
 __version__ = "0.4.0"
 __all__ = [
@@ -25,4 +26,9 @@ __all__ = [
     "LaserSettings",
     "estimate_scan_time",
     "write_preview",
+    "ThermalParams",
+    "LayerThermalMap",
+    "BuildThermalSummary",
+    "simulate_layer",
+    "summarize_build_thermal",
 ]

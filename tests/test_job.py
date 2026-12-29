@@ -290,11 +290,28 @@ def test_profile_round_trip_and_bad_profiles(tmp_path):
 
 def test_names_cannot_add_gcode_lines(tmp_path):
     m = builtin_profile()
-    m.name = "x\n[output_pin evil]\npin: PA1"
+    with pytest.raises(JobError, match="control characters"):
+        MachineProfile.from_dict({**m.to_dict(), "name": "x\n[output_pin evil]\npin: PA1"})
     job = make_job(layers(), SliceConfig(), m, "a\nSET_PIN PIN=laser_start VALUE=1")
     write_job(job, m, str(tmp_path / "j"))
     assert "\nSET_PIN" not in (tmp_path / "j" / "motion.gcode").read_text()
-    assert "\n[output_pin evil]" not in (tmp_path / "j" / "printer.cfg").read_text()
+
+
+def test_heater_fields_reject_injection_and_unknown_values():
+    base = builtin_profile().to_dict()
+    good_heater = base["heaters"][0]
+    for patch, message in (
+        ({"group": "piston|int}\nSET_PIN PIN=laser_start VALUE=1\n{params.PISTON"}, "unknown group"),
+        ({"group": "evil"}, "unknown group"),
+        ({"bin": "other"}, "unknown bin"),
+        ({"sensor_type": "Generic 3950\r\n[output_pin evil]"}, "unsupported sensor type"),
+        ({"sensor_type": "Generic 3950\x00"}, "unsupported sensor type"),
+        ({"sensor_type": "Unknown Thermistor"}, "unsupported sensor type"),
+        ({"sensor_type": "Generic\t3950"}, "unsupported sensor type"),
+    ):
+        data = {**base, "heaters": [{**good_heater, **patch}, *base["heaters"][1:]]}
+        with pytest.raises(JobError, match=message):
+            MachineProfile.from_dict(data)
 
 
 def test_command_line(tmp_path, capsys):

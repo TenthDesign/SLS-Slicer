@@ -3,7 +3,7 @@
 from ..project import EXTENSION
 
 APP_NAME = "Tenth"  # its own name, so its settings stay apart from an installed XeroForm's
-REPO_URL = "https://github.com/elishahalperin-ctrl/SLS-Slicer"
+REPO_URL = "https://github.com/elishahalperin-ctrl/sls-slicer"
 MODEL_EXTENSIONS = (".stl", ".obj", ".ply", ".3mf", ".off", ".glb")
 MODEL_FILTER = "3D models (*.stl *.STL *.obj *.ply *.3mf *.3MF);;All files (*)"
 PROJECT_EXTENSIONS = (EXTENSION,)

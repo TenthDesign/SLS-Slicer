@@ -1,7 +1,7 @@
 #!/bin/sh
 # Install or update XeroForm on a Linux PC (x86-64), for the current user:
 #
-#   curl -fsSL https://raw.githubusercontent.com/oumarknt31/xeroform-slicer/main/install/install-linux.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/elishahalperin-ctrl/sls-slicer/main/install/install-linux.sh | sh
 #
 # Downloads the latest release, checks it against the release's SHA256SUMS.txt,
 # puts the app in ~/.local/opt/XeroForm with a menu entry and a `xeroform-gui`
@@ -9,7 +9,7 @@
 # new version replaces the old one in a single step.
 set -eu
 
-BASE="${XEROFORM_RELEASE_URL:-https://github.com/oumarknt31/xeroform-slicer/releases/latest/download}"
+BASE="${XEROFORM_RELEASE_URL:-https://github.com/elishahalperin-ctrl/sls-slicer/releases/latest/download}"
 ROOT="${XEROFORM_DEST:-$HOME/.local/opt}"
 FILE="XeroForm-Linux.tar.gz"
 WAIT_SECONDS="${XEROFORM_WAIT:-120}"

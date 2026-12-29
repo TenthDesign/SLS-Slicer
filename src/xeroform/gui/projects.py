@@ -69,6 +69,7 @@ class ProjectsMixin:
                 path,
                 title=os.path.basename(self._default_name("")),
                 jump_speed=self.result_config.jump_speed,
+                layer_thickness=self.result_config.layer_thickness,
             )
         except OSError as e:
             QMessageBox.warning(self, "Export failed", f"Could not write {path}:\n{e.strerror or e}")

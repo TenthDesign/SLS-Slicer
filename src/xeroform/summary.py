@@ -6,9 +6,15 @@ import os
 from .config import SliceConfig
 from .laser import estimate_scan_time
 from .pipeline import SliceResult
+from .simulation import BuildThermalSummary, summarize_build_thermal
 
 
-def summary_lines(result: SliceResult, config: SliceConfig, output: str | None = None) -> list[str]:
+def summary_lines(
+    result: SliceResult,
+    config: SliceConfig,
+    output: str | None = None,
+    thermal: BuildThermalSummary | None = None,
+) -> list[str]:
     """What was loaded, repaired and packed, and what the slice came to."""
     several = result.build is not None
     lines = []
@@ -36,6 +42,21 @@ def summary_lines(result: SliceResult, config: SliceConfig, output: str | None =
     seconds = estimate_scan_time(result.layers, config.jump_speed)
     lines.append(f"Estimated laser time: {hms(seconds)} (scanning only; excludes recoating/heating)")
     lines.append(f"Hatch energy density: {config.hatch_energy_density:.4f} J/mm^2")
+    if thermal is None:
+        thermal = summarize_build_thermal(
+            result.layers,
+            config.layer_thickness,
+            config.jump_speed,
+            plate=config.build_volume[:2] if config.build_volume else None,
+            grid_max_cells=48,
+        )
+    if thermal.total_energy_j > 0:
+        lines.append(
+            f"Thermal estimate (qualitative, not hardware-validated): "
+            f"{thermal.total_energy_j:.1f} J total, peak ~{thermal.peak_temp_c:.0f} °C "
+            f"at layer {thermal.hottest_layer_index + 1} (z {thermal.hottest_layer_z:.3f} mm)"
+        )
+        lines += [f"  thermal note: {w}" for w in thermal.warnings]
     return lines
 
 

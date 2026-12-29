@@ -12,10 +12,21 @@ import math
 
 import numpy as np
 from PySide6.QtCore import QLineF, QPointF, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFontMetrics, QPainter, QPainterPath, QPen, QPolygonF, QRadialGradient, QTransform
+from PySide6.QtGui import (
+    QColor,
+    QFontMetrics,
+    QImage,
+    QPainter,
+    QPainterPath,
+    QPen,
+    QPolygonF,
+    QRadialGradient,
+    QTransform,
+)
 from PySide6.QtWidgets import QWidget
 
 from ..layers import Layer
+from ..simulation import LayerThermalMap, ThermalParams, simulate_layer
 from . import theme
 
 PLATE_LOW, PLATE_HIGH = "#8fa9ea", "#e39bc6"  # the layer stack, from the plate up
@@ -47,6 +58,26 @@ def _mix(a: str, b: str, t: float) -> QColor:
         round(ca.green() + (cb.green() - ca.green()) * t),
         round(ca.blue() + (cb.blue() - ca.blue()) * t),
     )
+
+
+_THERMAL_STOPS = np.array(
+    [
+        [0.00, 34, 24, 92, 0],
+        [0.12, 56, 38, 138, 110],
+        [0.35, 168, 48, 112, 165],
+        [0.65, 242, 122, 48, 200],
+        [1.00, 255, 236, 138, 230],
+    ],
+    dtype=np.float64,
+)
+
+
+def _thermal_rgba(norm: np.ndarray) -> np.ndarray:
+    """Map normalized [0, 1] temperature rise to contiguous RGBA8888 uint8 image."""
+    stops = _THERMAL_STOPS[:, 0]
+    channels = [np.interp(norm, stops, _THERMAL_STOPS[:, k]) for k in range(1, 5)]
+    rgba = np.stack(channels, axis=-1).clip(0, 255).astype(np.uint8)
+    return np.ascontiguousarray(rgba)
 
 
 def paint_canvas(p: QPainter, widget: QWidget) -> None:
@@ -208,17 +239,48 @@ class LayerView(PlateView):
         self.show_hatches = True
         self.show_travel = False
         self.scan_order = False
+        self.show_thermal = False
+        self._layer_thickness = 0.1
+        self._jump_speed = 2000.0
+        self._thermal_params = ThermalParams()
+        self._thermal_cache: dict[int, LayerThermalMap] = {}
         self._cache: dict[int, tuple] = {}
         self._reveal: float | None = None  # share of the layer's scan shown while playing
         self._timer = QTimer(self)
         self._timer.setInterval(1000 // FPS)
         self._timer.timeout.connect(self._tick)
 
-    def set_layers(self, layers: list[Layer], plate: tuple[float, float] | None = None) -> None:
+    def set_layers(
+        self,
+        layers: list[Layer],
+        plate: tuple[float, float] | None = None,
+        layer_thickness: float = 0.1,
+        jump_speed: float = 2000.0,
+    ) -> None:
         self.stop_scan()
         self.layers, self.plate, self.index = layers, plate, 0
+        self._layer_thickness = layer_thickness
+        self._jump_speed = jump_speed
         self._cache.clear()
+        self._thermal_cache.clear()
         self.refresh_bounds()
+
+    def thermal_map(self, i: int) -> LayerThermalMap | None:
+        """Return (and cache) the qualitative 2D thermal map for layer `i`."""
+        if not self.layers or not (0 <= i < len(self.layers)):
+            return None
+        if i not in self._thermal_cache:
+            if len(self._thermal_cache) > 24:
+                self._thermal_cache.clear()
+            self._thermal_cache[i] = simulate_layer(
+                self.layers[i],
+                self._layer_thickness,
+                self._jump_speed,
+                params=self._thermal_params,
+                plate=self.plate,
+                grid_max_cells=112,
+            )
+        return self._thermal_cache[i]
 
     def set_index(self, index: int) -> None:
         self.index = max(0, min(index, len(self.layers) - 1))
@@ -297,8 +359,28 @@ class LayerView(PlateView):
             self._paint_layer(p)
         self.paint_overlays(p)
 
+    def _paint_thermal(self, p: QPainter) -> None:
+        tmap = self.thermal_map(self.index)
+        if tmap is None or tmap.total_energy_j <= 0:
+            return
+        temp = tmap.bed_temp_c + tmap.temp_rise_c
+        span = max(float(temp.max() - tmap.bed_temp_c), 1e-6)
+        norm = np.clip((temp - tmap.bed_temp_c) / span, 0.0, 1.0)
+        # Flip vertically so row 0 (y0) aligns with bottom in world coordinates.
+        norm = norm[::-1]
+        rgba = _thermal_rgba(norm)
+        ny, nx = rgba.shape[:2]
+        img = QImage(rgba.data, nx, ny, nx * 4, QImage.Format_RGBA8888)
+        x0, y0, x1, y1 = tmap.bounds
+        p.save()
+        p.setRenderHint(QPainter.SmoothPixmapTransform, True)
+        p.drawImage(QRectF(x0, y0, x1 - x0, y1 - y0), img)
+        p.restore()
+
     def _paint_layer(self, p: QPainter) -> None:
         t = theme.current()
+        if self.show_thermal and self._reveal is None:
+            self._paint_thermal(p)
         contours, hatches, travel = self._geometry(self.index)
         n_c = len(contours)
         if self._reveal is None:

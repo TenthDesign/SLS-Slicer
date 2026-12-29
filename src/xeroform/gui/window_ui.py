@@ -92,7 +92,7 @@ class WindowLayoutMixin:
         row.addWidget(pill)
         row.addStretch()
 
-        self.update_button = tool_button("update", "Update available", "A newer XeroForm is out: how to update")
+        self.update_button = tool_button("update", "Update available", "A newer Tenth Slicer is out: how to update")
         self.update_button.setObjectName("updatePill")
         self.update_button.clicked.connect(self.show_update)
         self.update_button.hide()
@@ -232,6 +232,7 @@ class WindowLayoutMixin:
             ("Hatches", "show_hatches", True, "Fill lines"),
             ("Travel", "show_travel", False, "Laser-off moves between lines"),
             ("Scan order", "scan_order", False, "Colour the fill from first (yellow) to last (purple)"),
+            ("Thermal", "show_thermal", False, "Qualitative 2D energy/temperature estimate (not hardware-validated)"),
             ("Grid", "show_grid", True, "mm grid"),
         ]:
             c = chip(text, on, tip)
@@ -320,6 +321,7 @@ class WindowLayoutMixin:
             ("parts", "Parts"),
             ("density", "Packing"),
             ("energy", "Energy density"),
+            ("peak_temp", "Peak est. temp"),
         ]:
             tile = StatTile(label)
             self.tiles[key] = tile

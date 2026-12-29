@@ -119,6 +119,21 @@ def test_slice_view_layout_and_export(window, models, tmp_path, monkeypatch):
     assert out.read_text(encoding="utf-8").count("$$LAYER/") == 20
 
 
+def test_thermal_overlay_updates_layer_info_and_renders(window, models):
+    sliced(window, models)
+    window.slider.setValue(5)
+    assert "est. peak" not in window.layer_info.text()
+    window.chips["show_thermal"].setChecked(True)
+    assert "est. peak" in window.layer_info.text()
+    assert window.layer_info.toolTip().startswith("Estimate only")
+    assert window.tiles["peak_temp"].value.text().startswith("~")
+    assert "Thermal estimate (qualitative, not hardware-validated):" in window.report.toPlainText()
+    assert not window.view.grab().isNull()
+    # empty layers stay quiet and don't show fake hotspots
+    tmap = window.view.thermal_map(5)
+    assert tmap is not None and tmap.total_energy_j > 0
+
+
 def test_changes_after_slicing_make_it_stale(window, models):
     sliced(window, models)
     assert not window.stale and window.banner.isHidden()
@@ -128,6 +143,37 @@ def test_changes_after_slicing_make_it_stale(window, models):
     assert not window.stale and window.banner.isHidden() and window.act_export.isEnabled()
     window.parts.table.cellWidget(0, 2).setValue(2)  # copies count too
     assert window.stale
+
+
+def test_edits_during_slicing_leave_result_stale(window, models, monkeypatch):
+    from threading import Event
+
+    import xeroform.gui.window as win
+
+    wait(window.add_models([models[0]]))
+    window.settings.spins["layer_thickness"].setValue(1)
+    original = win.slice_project
+    started, resume = Event(), Event()
+
+    def delayed_slice(*args):
+        started.set()
+        if not resume.wait(30):
+            raise RuntimeError("Timed out waiting to resume slicing")
+        return original(*args)
+
+    monkeypatch.setattr(win, "slice_project", delayed_slice)
+    task = window.start_slicing()
+    try:
+        assert started.wait(10)
+        window.settings.spins["hatch_distance"].setValue(0.5)
+    finally:
+        resume.set()
+        wait(task)
+
+    assert window.result is not None and window.stale
+    assert not window.act_export.isEnabled() and not window.act_export_job.isEnabled()
+    wait(window.start_slicing())
+    assert not window.stale and window.act_export.isEnabled()
 
 
 def test_project_save_and_open(window, models, tmp_path, monkeypatch):
