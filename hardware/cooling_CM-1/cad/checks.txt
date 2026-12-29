@@ -1,0 +1,13 @@
+[mid] intended: CM-104 wiper overlaps walls 350 mm3 (0.6 mm interference seal)
+[lowest] intended: CM-104 wiper overlaps walls 350 mm3 (0.6 mm interference seal)
+[lowest] piston base underside z = -131.05 mm; screw heads z = -135.05; bulkhead top z = -144.65; clearance under screw heads = 9.60 mm
+[lowest] SHF8 flange bottoms z = -145.05; wiper caps/bottom plate top -150.65; gap = 5.60 mm
+port to guide SHF8 (0,42): 32.3 mm (need > 16 + 12.7 = 28.7)
+port to column wiper cap (-25,0): 30.4 mm (need > 12 + 12.7 = 24.7)
+port to bore wall: 17.6 mm (need > 12.7 hex + 2.2 fillet = 14.9)
+port to junction box edge: 43.0 mm in y
+felt-wrapped plate width 91.90 in bore 95.25 -> side gap 1.67 mm
+perforated zone 54.0 mm square vs clamp-bar window 63.50000000000001 mm
+open area of perforated zone: 651 mm2 = 19.9 % of the zone
+stack below top plate: felt 1.5 + wiper 1.6 + bar 3.175 = 6.28 -> M4x10 thread engagement 3.72 mm (blind hole 5.0)
+corner stack 15.85 -> M4x20 engagement 4.15 mm; tip stops 2.20 mm under top face

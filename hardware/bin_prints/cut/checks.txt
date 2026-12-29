@@ -1,0 +1,27 @@
+FBB    min hole-to-edge   5.80 mm, min web between holes  50.71 mm
+FBF    min hole-to-edge   5.80 mm, min web between holes  48.88 mm
+FBS    min hole-to-edge   5.80 mm, min web between holes    nan mm
+PTB    min hole-to-edge   4.70 mm, min web between holes   4.09 mm
+CBL    min hole-to-edge   4.10 mm, min web between holes  33.60 mm
+CBS    min hole-to-edge   4.10 mm, min web between holes    nan mm
+BBU    min hole-to-edge   4.12 mm, min web between holes  16.39 mm
+BBL    min hole-to-edge   4.12 mm, min web between holes   5.25 mm
+PBB    min hole-to-edge   4.10 mm, min web between holes   5.15 mm
+SBW    min hole-to-edge   4.10 mm, min web between holes  33.60 mm
+SBF    min hole-to-edge  10.30 mm, min web between holes 115.85 mm
+FFB    min hole-to-edge   5.80 mm, min web between holes  75.99 mm
+FFF    min hole-to-edge   5.80 mm, min web between holes  74.17 mm
+FFS    min hole-to-edge   5.80 mm, min web between holes    nan mm
+PTF    min hole-to-edge   4.70 mm, min web between holes  12.83 mm
+CFL    min hole-to-edge   4.10 mm, min web between holes  59.00 mm
+CFS    min hole-to-edge   4.10 mm, min web between holes    nan mm
+BFU    min hole-to-edge   3.72 mm, min web between holes  61.87 mm
+BFL    min hole-to-edge   3.72 mm, min web between holes   5.25 mm
+PBF    min hole-to-edge   4.10 mm, min web between holes   5.15 mm
+SFW    min hole-to-edge   4.10 mm, min web between holes  33.60 mm
+SFF    min hole-to-edge  10.30 mm, min web between holes 115.85 mm
+SWW    min hole-to-edge   6.30 mm, min web between holes    nan mm
+CM201  min hole-to-edge   8.75 mm, min web between holes  10.76 mm
+
+PROBLEMS:
+none
