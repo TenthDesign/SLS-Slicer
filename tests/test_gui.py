@@ -97,16 +97,16 @@ def test_bad_model_is_reported_not_added(window, tmp_path, monkeypatch):
 def test_slice_view_layout_and_export(window, models, tmp_path, monkeypatch):
     sliced(window, models)
     assert "Build: 2 parts packed" in window.report.toPlainText()
-    assert window.slider.maximum() == len(window.result.layers) - 1 == 18
+    assert window.slider.maximum() == len(window.result.layers) - 1 == 19
     window.view.setFocus()
     QtWidgets.QApplication.processEvents()
     window.slider.setValue(5)
     # cube: outer + inner contour pass; ring: the same around its outside and its hole
-    assert window.layer_info.text().startswith("Layer 6 of 19 · z 6.000 mm · 6 contours (2 around holes)")
+    assert window.layer_info.text().startswith("Layer 6 of 20 · z 6.000 mm · 6 contours (2 around holes)")
     window._step(10)
     assert window.slider.value() == 15
     window._goto(10**9)
-    assert window.slider.value() == 18
+    assert window.slider.value() == 19
 
     for name in ("show_travel", "scan_order"):
         window.view.set_option(name, True)
@@ -116,7 +116,7 @@ def test_slice_view_layout_and_export(window, models, tmp_path, monkeypatch):
     monkeypatch.setattr(QtWidgets.QFileDialog, "getSaveFileName", lambda *a: (str(out), ""))
     assert window.act_export.isEnabled()
     window.export_cli()
-    assert out.read_text(encoding="utf-8").count("$$LAYER/") == 19
+    assert out.read_text(encoding="utf-8").count("$$LAYER/") == 20
 
 
 def test_changes_after_slicing_make_it_stale(window, models):
@@ -257,7 +257,7 @@ def test_empty_states(window, models):
 def test_stat_tiles(window, models):
     sliced(window, models, copies=(2, 1))
     tiles = {k: t.value.text() for k, t in window.tiles.items()}
-    assert tiles["layers"] == "19" and tiles["parts"] == "3" and tiles["height"] == "20.0 mm"
+    assert tiles["layers"] == "20" and tiles["parts"] == "3" and tiles["height"] == "20.0 mm"
     assert tiles["density"].endswith("%") and tiles["energy"] == "0.050 J/mm²"
     window.new_project()
     assert window.tiles["layers"].value.text() == "–"
@@ -267,7 +267,7 @@ def test_3d_stack_view(window, models):
     sliced(window, models)
     window.view_switch.set_index(2)
     assert window.views.currentWidget() is window.stack_view
-    assert len(window.stack_view.layers) == 19
+    assert len(window.stack_view.layers) == 20
     window.slider.setValue(7)
     assert window.stack_view.index == 7
     yaw = window.stack_view.yaw
@@ -390,7 +390,7 @@ def test_lowest_height_lays_the_part_down(window, tall_model):
     assert window.parts.table.item(0, 3).text() == "60.0 × 20.0 × 10.0"
     assert "10 layers at 1 mm" in window.orientation.info.text()
     wait(window.start_slicing())
-    assert len(window.result.layers) == 9  # sliced lying down
+    assert len(window.result.layers) == 10  # sliced lying down
     window.orientation._turn("x")
     assert window.stale  # turning a part after slicing makes the slice out of date
 

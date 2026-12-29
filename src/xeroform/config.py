@@ -31,6 +31,12 @@ class SliceConfig:
     allow_rotation: bool = True  # let the packer turn parts about Z (in 90 deg steps)
     tip_parts: bool = True  # let the tight packer also tip parts onto another side
 
+    # calibration, measured from test prints (TUNING.md). All off by default
+    beam_offset: float = 0.0  # mm outlines move inwards, so parts don't print fat
+    shrink_x: float = 0.0  # % the part is printed bigger, to make up for shrinking
+    shrink_y: float = 0.0
+    shrink_z: float = 0.0
+
     # laser - placeholders until the laser is chosen and tuned on hardware
     contour_power: float = 4.0  # W
     contour_speed: float = 400.0  # mm/s
@@ -54,9 +60,12 @@ class SliceConfig:
         ):
             if not getattr(self, name) > 0:
                 raise ValueError(f"{name} must be > 0, got {getattr(self, name)!r}")
-        for name in ("contour_power", "hatch_power", "part_spacing"):
+        for name in ("contour_power", "hatch_power", "part_spacing", "beam_offset"):
             if not getattr(self, name) >= 0:
                 raise ValueError(f"{name} must be >= 0, got {getattr(self, name)!r}")
+        for name in ("shrink_x", "shrink_y", "shrink_z"):
+            if not -10 <= getattr(self, name) <= 20:
+                raise ValueError(f"{name} must be from -10 to 20 %, got {getattr(self, name)!r}")
         if self.scan_order not in SCAN_ORDERS:
             raise ValueError(f"scan_order must be one of {list(SCAN_ORDERS)}, got {self.scan_order!r}")
         if self.build_volume is not None:
@@ -73,6 +82,10 @@ class SliceConfig:
         if unknown:
             raise ValueError(f"a part can't have its own {', '.join(unknown)} (only {', '.join(PART_SETTINGS)})")
         return replace(self, **{k: float(v) for k, v in own.items()})
+
+    @property
+    def shrink_factors(self) -> tuple[float, float, float]:
+        return (1 + self.shrink_x / 100, 1 + self.shrink_y / 100, 1 + self.shrink_z / 100)
 
     def laser_settings(self) -> LaserSettings:
         return LaserSettings(

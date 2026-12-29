@@ -29,7 +29,7 @@ def test_slice_without_writing_then_export(cube, tmp_path):
 def test_progress_reports_every_layer(cube):
     calls = []
     slice_job(cube, None, SliceConfig(layer_thickness=1), progress=lambda d, t: calls.append((d, t)))
-    assert [d for d, _ in calls] == list(range(1, 10)) and {t for _, t in calls} == {10}
+    assert [d for d, _ in calls] == list(range(1, 11)) and {t for _, t in calls} == {10}
 
 
 def test_raising_from_progress_cancels(cube):

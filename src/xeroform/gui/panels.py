@@ -124,6 +124,48 @@ NUMBER_FIELDS = {
             "Gap kept between packed parts and to the chamber walls.",
         ),
     ],
+    "Calibration": [
+        (
+            "beam_offset",
+            "Spot offset",
+            0,
+            2,
+            0.01,
+            3,
+            " mm",
+            "Moves outlines into the part by this much, so parts don't print fat. About half the laser spot. Features thinner than twice this disappear.",
+        ),
+        (
+            "shrink_x",
+            "Shrink fix X",
+            -10,
+            20,
+            0.1,
+            2,
+            " %",
+            "Prints this much bigger in X to make up for shrinking. Measure it on a test print.",
+        ),
+        (
+            "shrink_y",
+            "Shrink fix Y",
+            -10,
+            20,
+            0.1,
+            2,
+            " %",
+            "Prints this much bigger in Y to make up for shrinking. Measure it on a test print.",
+        ),
+        (
+            "shrink_z",
+            "Shrink fix Z",
+            -10,
+            20,
+            0.1,
+            2,
+            " %",
+            "Prints this much bigger in Z to make up for shrinking. Measure it on a test print.",
+        ),
+    ],
 }
 
 

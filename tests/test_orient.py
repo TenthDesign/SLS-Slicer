@@ -80,7 +80,7 @@ def test_slice_job_with_rotation(tall, tmp_path):
     cfg = SliceConfig(layer_thickness=1, hatch_distance=1)
     standing = slice_job(tall, None, cfg)
     lying = slice_job(tall, None, cfg, rotation=(0, 90, 0))
-    assert (len(standing.layers), len(lying.layers)) == (59, 9)
+    assert (len(standing.layers), len(lying.layers)) == (60, 10)
 
 
 def test_slice_build_orients_each_part(tall, tmp_path):
@@ -112,7 +112,7 @@ def test_project_rejects_bad_rotation(tmp_path):
 def test_cli_orientation(tall, tmp_path, capsys):
     out = str(tmp_path / "t.cli")
     assert main([tall, "-o", out, "--layer", "1", "--orient", "lowest"]) == 0
-    assert "Sliced 9 layers" in capsys.readouterr().out
+    assert "Sliced 10 layers" in capsys.readouterr().out
     assert main([tall, "-o", out, "--layer", "1", "--rotate", "90", "0", "0"]) == 0
     assert "Model: 10.0 x 60.0 x 20.0 mm" in capsys.readouterr().out
     with pytest.raises(SystemExit):

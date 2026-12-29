@@ -42,6 +42,7 @@ class HatchSettings:
     num_inner_contours: int = 1
     num_outer_contours: int = 1
     scan_order: str = "nearest"
+    beam_offset: float = 0.0  # mm every outline moves into the part (half the laser spot's width)
 
     def __post_init__(self):
         if self.scan_order not in SCAN_ORDERS:
@@ -57,4 +58,5 @@ class HatchSettings:
         h.hatchDistance = self.hatch_distance
         h.numInnerContours = self.num_inner_contours
         h.numOuterContours = self.num_outer_contours
+        h.spotCompensation = self.beam_offset
         return h

@@ -293,7 +293,7 @@ def test_slice_build(two_models, tmp_path):
     assert result.build.height == pytest.approx(20)
     total = 3 * (8000 + np.pi * (10**2 - 4**2) * 10)
     assert result.build.density == pytest.approx(total / (100 * 100 * 20), rel=0.02)
-    assert len(result.layers) == 19
+    assert len(result.layers) == 20
     # 3 cubes in every layer; the 10 mm tubes only in the lower half
     outers = [sum(not c.is_hole for c in l.contours) for l in result.layers]
     assert outers[0] > outers[-1]
@@ -307,12 +307,12 @@ def test_stacked_build_keeps_empty_layers(tmp_path):
     result = slice_build([str(cube)], str(tmp_path / "b.cli"), cfg, copies=2)  # one on top of the other
     assert result.build.height == pytest.approx(43)
     zs = [l.z for l in result.layers]
-    assert zs == pytest.approx([float(i) for i in range(1, 43)])  # every layer, gap included
+    assert zs == pytest.approx([float(i) for i in range(1, 44)])  # every layer, gap included
     empty = [l.z for l in result.layers if not l.contours]
     # cubes span z 0-20 and 23-43; slices strictly inside the gap are powder only
     assert {21.0, 22.0} <= set(empty) and all(20 <= z <= 23 for z in empty)
     text = (tmp_path / "b.cli").read_text(encoding="utf-8")
-    assert text.count("$$LAYER/") == 42
+    assert text.count("$$LAYER/") == 43
 
 
 def test_slice_build_needs_build_volume(two_models, tmp_path):

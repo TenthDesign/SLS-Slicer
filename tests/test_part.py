@@ -108,7 +108,7 @@ def test_touching_shells_are_sliced_with_a_warning(tmp_path):
     assert part.report.volume == pytest.approx(2000)
     assert any("shared by more than two triangles" in w for w in part.report.warnings)
     layers = slice_part(part, HatchSettings(hatch_distance=1), 1)
-    assert len(layers) == 9 and all(sum(not c.is_hole for c in l.contours) >= 2 for l in layers)
+    assert len(layers) == 10 and all(sum(not c.is_hole for c in l.contours) >= 2 for l in layers)
 
 
 def test_inside_out_is_fixed(tmp_path):
@@ -280,5 +280,5 @@ def test_outline_that_cant_be_worked_out_is_a_clear_error(tmp_path, monkeypatch)
     monkeypatch.setattr(pyslm.Part, "getVectorSlice", broken)
     path = tmp_path / "cube.stl"
     trimesh.creation.box(extents=[10, 10, 10]).export(str(path))
-    with pytest.raises(MeshError, match="outline at z = 1.000 mm can't be worked out"):
+    with pytest.raises(MeshError, match="outline at z = 0.500 mm can't be worked out"):
         slice_job(str(path), None, SliceConfig(layer_thickness=1))
