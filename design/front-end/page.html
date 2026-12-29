@@ -1,0 +1,238 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Tenth Slicer</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap">
+<style>
+body{margin:0;background:#F5F3FA}
+*{box-sizing:border-box;min-width:0}
+.app{min-height:100vh;display:flex;flex-direction:column;gap:16px;padding:16px;background:#F5F3FA;color:#2C2A3D;font:14px/1.5 'Plus Jakarta Sans',system-ui,sans-serif}
+button,input{font:inherit;color:inherit}
+button{cursor:pointer;border:0;border-radius:999px;background:#F1EFF8;min-height:44px;padding:0 18px;font-weight:600;transition:filter .15s}
+button:hover{filter:brightness(.96)}
+button:focus-visible,input:focus-visible{outline:2px solid #6B5BD2;outline-offset:2px}
+.card{background:#fff;border-radius:24px;box-shadow:0 10px 30px rgba(74,62,130,.07);padding:20px}
+.pri{background:#CDC1F6;padding:0 26px}
+.ghost{background:transparent}
+.col{display:flex;flex-direction:column;gap:12px}
+.row{display:flex;align-items:center;gap:10px}
+.between{display:flex;justify-content:space-between;align-items:center;gap:10px}
+.wrap{flex:1;display:flex;flex-wrap:wrap;gap:16px;align-items:stretch}
+h2{margin:0;font-size:16px;font-weight:700;letter-spacing:-.01em}
+p{margin:0}
+.mut{color:#6B6980}
+.seg{display:flex;gap:2px;padding:4px;border-radius:999px;background:#fff;box-shadow:0 6px 20px rgba(74,62,130,.07)}
+.seg button{min-height:38px;padding:0 20px}
+.stage{flex:999 1 480px;min-height:560px;position:relative;overflow:hidden;border-radius:28px;background:linear-gradient(180deg,#FDFCFF,#EEEBF8)}
+.stage svg{position:absolute;inset:0;width:100%;height:100%}
+.pill{position:absolute;left:50%;bottom:18px;transform:translateX(-50%);display:flex;align-items:center;gap:20px;background:#fff;border-radius:999px;padding:8px 8px 8px 24px;box-shadow:0 10px 30px rgba(74,62,130,.14);white-space:nowrap}
+.dot{width:12px;height:12px;border-radius:4px;flex:none}
+input[type=checkbox]{width:18px;height:18px;accent-color:#8F7BE8;flex:none}
+input[type=range]{accent-color:#8F7BE8;height:44px}
+.val{width:76px;height:38px;border:0;border-radius:12px;background:#F5F3FA;text-align:right;padding:0 10px;font-weight:600}
+.item{display:flex;align-items:center;gap:12px;width:100%;text-align:left;background:transparent;border-radius:16px;padding:8px 12px;font-weight:600}
+.num{width:28px;height:28px;border-radius:999px;display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:700;flex:none}
+@media (prefers-reduced-motion:reduce){*{transition:none}}
+</style>
+</helmet>
+<div class="app">
+<header class="between" style="flex-wrap: wrap">
+<div class="row"><span style="width: 34px; height: 34px; border-radius: 12px; background: linear-gradient(135deg,#CDC1F6,#FBD3C1)"></span><strong style="font-size: 19px; letter-spacing: -0.02em">Tenth</strong></div>
+<nav class="seg" aria-label="Screens"><sc-for list="{{tabs}}" as="t" hint-placeholder-count="4"><button type="button" onClick="{{t.go}}" aria-current="{{t.cur}}" style="background: {{t.bg}}">{{t.n}}</button></sc-for></nav>
+<div class="row"><button type="button" class="ghost" onClick="{{openWizard}}">{{printerLabel}}</button><button type="button" class="pri" onClick="{{main}}">{{mainLabel}}</button></div>
+</header>
+
+<sc-if value="{{isPrepare}}" hint-placeholder-val="{{true}}">
+<main class="wrap">
+<section class="card col" aria-label="Parts" style="flex: 1 1 220px">
+<div class="between"><h2>Parts</h2><span class="mut">{{tickCount}} of 15</span></div>
+<div class="col" style="gap: 0; flex: 1 1 260px; max-height: 520px; overflow-y: auto">
+<sc-for list="{{parts}}" as="p" hint-placeholder-count="8"><label class="row" style="min-height: 44px; cursor: pointer"><span class="dot" style="background: {{p.c}}"></span><span style="flex: 1; font-weight: 500">{{p.n}}</span><input type="checkbox" checked="{{p.on}}" onChange="{{p.flip}}"></label></sc-for>
+</div>
+<button type="button">Add model</button>
+</section>
+<section class="stage" aria-label="Print bed">
+<svg viewBox="0 -290 1000 1130" role="img" aria-label="Parts on the print bed">
+<path d="@FLOOR@" fill="#E7E3F5"></path>
+<sc-if value="{{packed}}" hint-placeholder-val="{{true}}"><image href="@PK@" x="0" y="0" width="1000" height="820"></image></sc-if>
+<sc-if value="{{loose}}" hint-placeholder-val="{{false}}"><image href="@LO@" x="0" y="0" width="1000" height="820"></image></sc-if>
+<path d="@BOX@" stroke="#C3BCE0" stroke-width="1.4" fill="none"></path>
+</svg>
+<div class="pill"><span><strong>{{height}}</strong> <span class="mut">tall</span></span><span><strong>{{layers}}</strong> <span class="mut">layers</span></span><button type="button" class="pri" onClick="{{pack}}">{{packLabel}}</button></div>
+</section>
+<section class="card col" aria-label="Settings" style="flex: 1 1 320px">
+<div class="between"><h2>Print settings</h2><button type="button" onClick="{{flipAll}}" style="min-height: 36px; padding: 0 14px">{{allLabel}}</button></div>
+<div class="col" style="gap: 8px; background: {{heatBg}}; border-radius: 18px; padding: 14px 16px"><div class="between"><strong>Laser heat</strong><span>{{heatWord}}</span></div><div style="position: relative; height: 8px; border-radius: 8px; background: rgba(255,255,255,.8)"><div style="position: absolute; top: -4px; width: 16px; height: 16px; margin-left: -8px; border-radius: 999px; background: #2C2A3D; border: 3px solid #fff; left: {{heatPos}}"></div></div></div>
+<div class="col" style="gap: 2px; flex: 1 1 300px; max-height: 480px; overflow-y: auto">
+<sc-for list="{{rows}}" as="s" hint-placeholder-count="5">
+<div style="border-radius: 18px; padding: 4px 10px; background: {{s.bg}}">
+<sc-if value="{{s.head}}" hint-placeholder-val="{{false}}"><div class="mut" style="font-weight: 600; font-size: 12px; padding: 8px 0 0">{{s.head}}</div></sc-if>
+<div class="row"><button type="button" class="ghost" onClick="{{s.pick}}" aria-expanded="{{s.open}}" style="flex: 1; text-align: left; padding: 0">{{s.n}}</button><input class="val" value="{{s.v}}" onChange="{{s.set}}" aria-label="{{s.n}}"><span class="mut" style="width: 40px; font-size: 12px">{{s.u}}</span></div>
+<sc-if value="{{s.open}}" hint-placeholder-val="{{false}}"><div class="col" style="gap: 4px; padding: 2px 0 10px; font-size: 13px"><p>{{s.w}}</p><p class="mut">{{s.range}}</p></div></sc-if>
+</div>
+</sc-for>
+</div>
+</section>
+</main>
+</sc-if>
+
+<sc-if value="{{isPreview}}" hint-placeholder-val="{{false}}">
+<main class="wrap">
+<section class="stage" aria-label="Layer">
+<svg viewBox="-8 -8 111 118" role="img" aria-label="Laser lines on this layer">
+<defs><pattern id="hatch" width="1.4" height="1.4" patternUnits="userSpaceOnUse" patternTransform="{{hatchTurn}}"><rect width=".3" height="1.4" fill="#6B6980" opacity=".35"></rect></pattern></defs>
+<rect x="0" y="0" width="95" height="95" rx="5" fill="#fff"></rect>
+@PATHS@
+</svg>
+<label class="pill" style="width: min(90%, 560px); padding: 4px 24px"><strong>{{layerText}}</strong><input type="range" min="0" max="15" value="{{layer}}" onChange="{{setLayer}}" style="flex: 1" aria-label="Layer"></label>
+</section>
+<section class="card col" style="flex: 1 1 280px; justify-content: center; gap: 20px">
+<div><div class="mut">Build height</div><div style="font-size: 40px; font-weight: 700; letter-spacing: -0.03em">{{height}}</div></div>
+<div><div class="mut">Layers</div><div style="font-size: 40px; font-weight: 700; letter-spacing: -0.03em">{{layers}}</div></div>
+<p class="mut">Coloured shapes are melted by the laser. White stays loose powder and holds the parts up.</p>
+</section>
+</main>
+</sc-if>
+
+<sc-if value="{{isPrint}}" hint-placeholder-val="{{false}}">
+<main class="wrap">
+<section class="card col" aria-label="Print stages" style="flex: 1 1 220px">
+<h2>Print</h2>
+<sc-for list="{{phases}}" as="p" hint-placeholder-count="5"><button type="button" class="item" onClick="{{p.go}}" style="background: {{p.bg}}"><span class="num" style="background: {{p.nbg}}">{{p.i}}</span>{{p.n}}</button></sc-for>
+<button type="button" onClick="{{stop}}" style="margin-top: auto; background: #FFD6D6; color: #8E1F2C">Stop everything</button>
+</section>
+<section class="col" style="flex: 999 1 480px">
+<div class="stage" style="flex: 1; min-height: 440px">
+<svg viewBox="0 0 720 440" role="img" aria-label="Side view of the printer">
+<rect x="395" y="30" width="110" height="34" rx="17" fill="#CDC1F6"></rect><text x="450" y="52" text-anchor="middle" font-size="13" font-weight="600" fill="#2C2A3D">Laser</text>
+<rect x="60" y="90" width="600" height="100" rx="28" fill="#fff" opacity=".75"></rect>
+<g fill="{{lampFill}}"><circle cx="360" cy="112" r="10"></circle><circle cx="540" cy="112" r="10"></circle></g>
+<sc-if value="{{beam}}" hint-placeholder-val="{{false}}"><path d="M450 64L425 200M450 64L475 200" stroke="#F08BA0" stroke-width="3" stroke-linecap="round"></path></sc-if>
+<path d="M40 200H145V368Q145 384 161 384H279Q295 384 295 368V200H375V368Q375 384 391 384H509Q525 384 525 368V200H680" fill="none" stroke="#B9B2D8" stroke-width="6" stroke-linecap="round"></path>
+<rect x="152" y="{{feedTop}}" width="136" height="{{feedH}}" rx="6" fill="#F6E3B4"></rect><rect x="152" y="{{feedPis}}" width="136" height="14" rx="7" fill="#9E97C2"></rect>
+<rect x="382" y="{{buildTop}}" width="136" height="{{buildH}}" rx="6" fill="#F6E3B4"></rect><rect x="420" y="{{partTop}}" width="60" height="{{partH}}" rx="6" fill="#F6B8A0"></rect><rect x="382" y="{{buildPis}}" width="136" height="14" rx="7" fill="#9E97C2"></rect>
+<circle cx="{{rollX}}" cy="185" r="14" fill="#A8D8C4" stroke="#fff" stroke-width="4"></circle>
+<text x="220" y="416" text-anchor="middle" font-size="14" font-weight="600" fill="#6B6980">Feed</text><text x="450" y="416" text-anchor="middle" font-size="14" font-weight="600" fill="#6B6980">Build</text>
+</svg>
+<div class="pill"><strong>{{stepName}}</strong><button type="button" class="pri" onClick="{{play}}">{{playLabel}}</button></div>
+</div>
+</section>
+<section class="card col" aria-label="Status" style="flex: 1 1 280px">
+<div class="between"><h2>Status</h2><span class="mut">Demo</span></div>
+<sc-for list="{{temps}}" as="t" hint-placeholder-count="3"><div class="between" style="background: {{t.bg}}; border-radius: 18px; padding: 12px 16px"><span>{{t.n}}</span><strong style="font-size: 20px">{{t.a}}°</strong></div></sc-for>
+<p style="padding: 12px 16px; border-radius: 18px; font-weight: 600; background: {{laserBg}}">{{laserText}}</p>
+<label class="row" style="min-height: 44px"><input type="checkbox" checked="{{door}}" onChange="{{flipDoor}}">Laser door closed</label>
+<button type="button" onClick="{{flipManual}}" aria-expanded="{{manual}}">Manual moves</button>
+<sc-if value="{{manual}}" hint-placeholder-val="{{false}}"><div style="display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 8px"><sc-for list="{{jogs}}" as="j" hint-placeholder-count="6"><button type="button" onClick="{{j.go}}" style="padding: 0 8px; font-weight: 500">{{j.n}}</button></sc-for></div></sc-if>
+</section>
+</main>
+</sc-if>
+
+<sc-if value="{{isTune}}" hint-placeholder-val="{{false}}">
+<main class="wrap">
+<section class="card col" aria-label="Tuning steps" style="flex: 1 1 280px">
+<div class="between"><h2>Tuning</h2><span class="mut">{{doneCount}} of @NT@</span></div>
+<div style="height: 8px; border-radius: 8px; background: #F1EFF8"><div style="height: 8px; border-radius: 8px; background: #A8D8C4; width: {{donePct}}"></div></div>
+<div class="col" style="gap: 2px; max-height: 560px; overflow-y: auto"><sc-for list="{{tunes}}" as="u" hint-placeholder-count="8"><button type="button" class="item" onClick="{{u.go}}" style="background: {{u.bg}}"><span class="num" style="background: {{u.nbg}}">{{u.i}}</span>{{u.n}}</button></sc-for></div>
+</section>
+<section class="card col" aria-label="This step" style="flex: 999 1 460px; gap: 20px; padding: 40px; justify-content: center">
+<span class="row"><span style="padding: 4px 14px; border-radius: 999px; background: #E4DEFB; font-weight: 600">{{tune.stage}}</span><span class="mut">{{tune.time}}</span></span>
+<h2 style="font-size: 36px; letter-spacing: -0.03em; line-height: 1.1">{{tune.n}}</h2>
+<p style="font-size: 17px; max-width: 56ch">{{tune.do}}</p>
+<div style="display: flex; flex-wrap: wrap; gap: 12px"><div style="flex: 1 1 220px; border-radius: 20px; background: #DDF2E8; padding: 16px 20px"><div class="mut">Passes when</div><strong>{{tune.pass}}</strong></div><div style="flex: 1 1 220px; border-radius: 20px; background: #FDF0C9; padding: 16px 20px"><div class="mut">The app saves</div><strong>{{tune.save}}</strong></div></div>
+<div class="row"><button type="button" onClick="{{tunePrev}}">Back</button><button type="button" class="pri" onClick="{{tunePass}}">Mark as passed</button></div>
+</section>
+</main>
+</sc-if>
+
+<sc-if value="{{wizard}}" hint-placeholder-val="{{false}}">
+<div style="position: fixed; inset: 0; background: rgba(60,52,100,.3); display: flex; align-items: center; justify-content: center; padding: 16px; overflow: auto">
+<section class="card col" role="dialog" aria-label="Add a printer" style="width: 100%; max-width: 560px; padding: 32px; gap: 18px; border-radius: 32px">
+<div class="between"><span class="mut">Step {{wNum}} of 6</span><button type="button" class="ghost" onClick="{{closeWizard}}">Close</button></div>
+<div style="height: 8px; border-radius: 8px; background: #F1EFF8"><div style="height: 8px; border-radius: 8px; background: #CDC1F6; width: {{wPct}}"></div></div>
+<h2 style="font-size: 28px; letter-spacing: -0.03em">{{w.t}}</h2>
+<p>{{w.d}}</p>
+<div class="col" style="gap: 8px"><sc-for list="{{w.r}}" as="r" hint-placeholder-count="3"><div class="between" style="background: #F5F3FA; border-radius: 16px; padding: 12px 16px"><span>{{r.a}}</span><strong style="text-align: right">{{r.b}}</strong></div></sc-for></div>
+<div class="between"><button type="button" onClick="{{wBack}}">Back</button><button type="button" class="pri" onClick="{{wNext}}">{{wLabel}}</button></div>
+</section>
+</div>
+</sc-if>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":900}}'>
+const G = @G@;
+const LAYERS = @LAYERS@;
+const PARTS = @PARTS@;
+const TUNE = @TUNE@;
+const BASIC = ["Powder surface","Layer thickness","Fill power","Fill speed","Gap between parts"];
+@COPY@
+class Component extends DCLogic {
+  state = { tab: 0, all: false, sel: "", vals: {}, off: {}, packed: true, layer: 5, phase: 2, step: 5, drop: 40, feed: 40, roll: 95, playing: false, door: true, manual: false, wiz: -1, added: false, tu: 0, done: {} };
+  componentWillUnmount() { clearInterval(this.timer); }
+  val(n) { for (const g of G) for (const s of g.s) if (s.n === n) return this.state.vals[n] ?? s.v; }
+  setStep(i) {
+    this.setState((s) => { const o = { step: i, phase: 2 };
+      if (i === 0) o.drop = s.drop >= 130 ? 40 : s.drop + 6;
+      if (i === 1) o.feed = s.feed >= 130 ? 40 : s.feed + 6;
+      o.roll = i === 2 ? 600 : 95; return o; });
+  }
+  advance() { const s = this.state; if (s.phase === 2) this.setStep((s.step + 1) % 6); else this.setState({ phase: (s.phase + 1) % 5, step: 0 }); }
+  halt() { clearInterval(this.timer); this.setState({ playing: false }); }
+  renderVals() {
+    const S = this.state;
+    const num = (n) => parseFloat(this.val(n)) || 0;
+    const e = num("Fill power") / ((num("Fill speed") * num("Fill line spacing")) || 1);
+    const h = S.packed ? @HP@ : @HL@;
+    const tab = (i) => () => this.setState({ tab: i });
+    const hot = S.phase === 1 || S.phase === 2, lit = S.phase === 2 && S.step === 5 && S.door;
+    const w = Math.max(S.wiz, 0), top = 200, bp = top + S.drop, fp = top + 150 - S.feed;
+    const st = S.phase === 2 ? STEPS[S.step] : SAY[S.phase];
+    const row = (s, head) => { const open = S.sel === s.n; return { n: s.n, u: s.u, v: S.vals[s.n] ?? s.v, head, open, w: s.w, range: s.lo ? "Too low: " + s.lo + " Too high: " + s.hi : "", bg: open ? "#F1EDFD" : "transparent",
+      pick: () => this.setState({ sel: open ? "" : s.n }), set: (ev) => this.setState({ vals: { ...this.state.vals, [s.n]: ev.target.value } }) }; };
+    const all = G.flatMap((g) => g.s);
+    const rows = S.all ? G.flatMap((g) => g.s.map((s, i) => row(s, i ? "" : g.t))) : BASIC.map((n) => row(all.find((s) => s.n === n), ""));
+    const layer = LAYERS[S.layer];
+    const doneCount = Object.keys(S.done).length;
+    const out = {
+      tabs: ["Prepare", "Preview", "Print", "Tune"].map((n, i) => ({ n, go: tab(i), cur: S.tab === i ? "page" : "false", bg: S.tab === i ? "#E4DEFB" : "transparent" })),
+      isPrepare: S.tab === 0, isPreview: S.tab === 1, isPrint: S.tab === 2, isTune: S.tab === 3,
+      printerLabel: S.added ? "Tenth printer" : "Add a printer",
+      mainLabel: ["Slice", "Print", "Back to parts", "Back to parts"][S.tab], main: tab([1, 2, 0, 0][S.tab]),
+      parts: PARTS.map(([n, c]) => ({ n, c, on: !S.off[n], flip: () => this.setState({ off: { ...S.off, [n]: !S.off[n] } }) })),
+      tickCount: PARTS.filter(([n]) => !S.off[n]).length,
+      packed: S.packed, loose: !S.packed, pack: () => this.setState({ packed: !S.packed }), packLabel: S.packed ? "Undo" : "Pack tightly",
+      height: h.toFixed(0) + " mm", layers: String(Math.ceil(h / (num("Layer thickness") || 0.1))),
+      all: S.all, flipAll: () => this.setState({ all: !S.all }), allLabel: S.all ? "Basics" : "All settings", rows,
+      heatWord: e < 0.0166 ? "Too weak" : e > 0.027 ? "Too hot" : "Good to test", heatBg: e < 0.0166 ? "#DCEBF8" : e > 0.027 ? "#FFE0DA" : "#DDF2E8", heatPos: Math.min(96, Math.max(4, e / 0.044 * 100)) + "%",
+      layer: S.layer, setLayer: (ev) => this.setState({ layer: +ev.target.value }), layerText: layer.z.toFixed(1) + " mm", hatchTurn: "rotate(" + (S.layer * 67) % 360 + ")",
+      phases: PH.map(([n], i) => ({ n, i: i + 1, bg: S.phase === i ? "#FBE3D7" : "transparent", nbg: S.phase === i ? "#F6B8A0" : "#F1EFF8", go: () => { this.halt(); this.setState({ phase: i, step: 0, roll: 95 }); } })),
+      stepName: st[0], play: () => { if (S.playing) return this.halt(); this.advance(); this.timer = setInterval(() => this.advance(), 1400); this.setState({ playing: true }); }, playLabel: S.playing ? "Pause" : "Play",
+      lampFill: hot ? "#FFC98B" : "#DCD8EC", beam: lit,
+      buildTop: top, buildH: S.drop, buildPis: bp, partTop: top + 8, partH: Math.max(0, S.drop - 22), feedTop: top, feedH: 150 - S.feed, feedPis: fp, rollX: S.roll,
+      temps: [["Powder surface", 170, "#FBE3D7"], ["Build walls", 150, "#FDF0C9"], ["Feed powder", 140, "#DCEBF8"]].map(([n, g, bg]) => ({ n, bg, a: [24, Math.round(g * 0.6), g, 118, 45][S.phase] })),
+      manual: S.manual, flipManual: () => this.setState({ manual: !S.manual }),
+      jogs: [["Build up", { drop: Math.max(10, S.drop - 6) }], ["Build down", { drop: Math.min(130, S.drop + 6) }], ["Feed up", { feed: Math.min(130, S.feed + 6) }], ["Feed down", { feed: Math.max(10, S.feed - 6) }], ["Roller across", { roll: 600 }], ["Roller home", { roll: 95 }]].map(([n, o]) => ({ n, go: () => { this.halt(); this.setState(o); } })),
+      door: S.door, flipDoor: () => this.setState({ door: !S.door }),
+      laserText: !S.door ? "Laser power is cut" : lit ? "Laser is on" : S.phase === 2 ? "Laser armed, beam off" : "Laser is off",
+      laserBg: !S.door ? "#FFD6D6" : lit ? "#FBD3C1" : "#F1EFF8",
+      stop: () => { this.halt(); this.setState({ phase: 0, step: 0, roll: 95 }); },
+      tunes: TUNE.map((t, i) => ({ n: t.n, i: S.done[i] ? "✓" : i + 1, bg: S.tu === i ? "#F1EDFD" : "transparent", nbg: S.done[i] ? "#A8D8C4" : S.tu === i ? "#CDC1F6" : "#F1EFF8", go: () => this.setState({ tu: i }) })),
+      tune: TUNE[S.tu], doneCount, donePct: (doneCount / TUNE.length * 100) + "%",
+      tunePrev: () => this.setState({ tu: Math.max(0, S.tu - 1) }), tunePass: () => this.setState({ done: { ...S.done, [S.tu]: true }, tu: Math.min(TUNE.length - 1, S.tu + 1) }),
+      wizard: S.wiz >= 0, openWizard: () => this.setState({ wiz: 0 }), closeWizard: () => this.setState({ wiz: -1 }),
+      w: { t: WIZ[w].t, d: WIZ[w].d, r: WIZ[w].r.map(([a, b]) => ({ a, b })) }, wNum: w + 1, wPct: ((w + 1) / 6 * 100) + "%",
+      wBack: () => this.setState({ wiz: S.wiz - 1 }), wNext: () => this.setState(w === 5 ? { wiz: -1, added: true } : { wiz: w + 1 }), wLabel: w === 5 ? "Finish" : "Next"
+    };
+    for (let i = 0; i < @N@; i++) out["l" + i] = layer.s[i] || { d: "M0 0", c: "none" };
+    return out;
+  }
+}
+</script>
+</body>
+</html>

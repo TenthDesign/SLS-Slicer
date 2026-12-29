@@ -311,3 +311,9 @@ See [SECURITY.md](SECURITY.md) to report a vulnerability privately.
 XeroForm Slicer is released under the [MIT License](LICENSE). The packaged apps
 include third-party libraries under their own licenses; see
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+## Also in this repository
+
+- `docs/notes/`: written design notes
+- `design/front-end/`: sources for the front end mockup
+- `examples/test-parts/`: gap and packing test parts (not yet printed)
