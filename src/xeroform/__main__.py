@@ -22,9 +22,9 @@ from .summary import summary_lines
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(
         prog="xeroform",
-        description="XeroForm SLS slicer: turn 3D models into laser tool-paths (.cli).",
+        description="Tenth Slicer: turn 3D models into laser tool-paths (.cli).",
     )
-    ap.add_argument("--version", action="version", version=f"XeroForm {__version__}")
+    ap.add_argument("--version", action="version", version=f"Tenth Slicer {__version__}")
     ap.add_argument(
         "inputs",
         nargs="+",
@@ -77,6 +77,16 @@ def main(argv=None) -> int:
         help="gap between parts and to the walls in mm",
     )
     nest.add_argument("--no-rotate", action="store_true", help="don't turn parts about Z to fit more")
+    fit = ap.add_argument_group("calibration (from test prints, see TUNING.md)")
+    fit.add_argument("--beam-offset", type=float, default=0.0, metavar="MM", help="move outlines into the part")
+    fit.add_argument(
+        "--shrink",
+        type=float,
+        nargs=3,
+        default=(0.0, 0.0, 0.0),
+        metavar=("X", "Y", "Z"),
+        help="print this many percent bigger in each direction",
+    )
     laser = ap.add_argument_group("laser (placeholder defaults - tune on hardware)")
     defaults = SliceConfig()
     laser.add_argument("--hatch-power", type=float, default=defaults.hatch_power, help="fill power in W")
@@ -121,6 +131,10 @@ def main(argv=None) -> int:
             hatch_angle_increment=args.hatch_rotation,
             scan_order=args.scan_order,
             units=args.units,
+            beam_offset=args.beam_offset,
+            shrink_x=args.shrink[0],
+            shrink_y=args.shrink[1],
+            shrink_z=args.shrink[2],
             hatch_power=args.hatch_power,
             hatch_speed=args.hatch_speed,
             contour_power=args.contour_power,

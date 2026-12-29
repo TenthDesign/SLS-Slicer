@@ -59,9 +59,9 @@ class Project:
         except json.JSONDecodeError as e:
             raise ProjectError(f"{path} is not a valid project file (line {e.lineno}).") from e
         if not isinstance(data, dict) or data.get("format") != FORMAT:
-            raise ProjectError(f"{path} is not a XeroForm project file.")
+            raise ProjectError(f"{path} is not a Tenth Slicer project file.")
         if data.get("version", 0) > VERSION:
-            raise ProjectError(f"{path} was saved by a newer XeroForm; please update.")
+            raise ProjectError(f"{path} was saved by a newer Tenth Slicer; please update.")
         base = os.path.dirname(os.path.abspath(path))
         try:
             entries = [

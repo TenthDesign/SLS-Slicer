@@ -79,8 +79,8 @@ def test_unknown_settings_are_ignored_missing_get_defaults():
     "content, match",
     [
         ("not json", "not a valid project"),
-        ('{"format": "something-else"}', "not a XeroForm project"),
-        ('{"format": "xeroform-project", "version": 99}', "newer XeroForm"),
+        ('{"format": "something-else"}', "not a Tenth Slicer project"),
+        ('{"format": "xeroform-project", "version": 99}', "newer Tenth Slicer"),
         ('{"format": "xeroform-project", "settings": {"layer_thickness": 0}}', "Invalid settings"),
         ('{"format": "xeroform-project", "parts": [{"copies": 2}]}', "malformed parts"),
     ],

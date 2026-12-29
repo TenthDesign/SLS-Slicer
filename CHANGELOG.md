@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Fixed: parts printed one layer short.** Layers are now cut through their
+  middle, so a 10 mm part gets 100 layers of 0.1 mm, not 99.
+- *Calibration* settings: a laser spot offset, and a separate shrink fix for X,
+  Y and Z (`--beam-offset` and `--shrink` on the command line). All off by default.
 - *Export print job* writes a folder with the motor file for Klipper, the laser
   file for a separate laser controller, and the Klipper settings for the printer.
   Printers are small JSON profiles; two boards and two laser formats are built in.

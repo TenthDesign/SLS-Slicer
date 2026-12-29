@@ -3,11 +3,11 @@
 from ..project import EXTENSION
 
 APP_NAME = "Tenth"  # its own name, so its settings stay apart from an installed XeroForm's
-REPO_URL = "https://github.com/oumarknt31/xeroform-slicer"
+REPO_URL = "https://github.com/elishahalperin-ctrl/SLS-Slicer"
 MODEL_EXTENSIONS = (".stl", ".obj", ".ply", ".3mf", ".off", ".glb")
 MODEL_FILTER = "3D models (*.stl *.STL *.obj *.ply *.3mf *.3MF);;All files (*)"
 PROJECT_EXTENSIONS = (EXTENSION,)
-PROJECT_FILTER = f"XeroForm project ({' '.join('*' + e for e in PROJECT_EXTENSIONS)})"
+PROJECT_FILTER = f"Tenth Slicer project ({' '.join('*' + e for e in PROJECT_EXTENSIONS)})"
 MAX_RECENT = 8
 FLIPBOOK_FPS = 24
 THEME_ICONS = {"system": "auto", "light": "sun", "dark": "moon"}

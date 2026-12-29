@@ -53,7 +53,7 @@ def test_own_hatch_spacing_and_speed(models):
     result = slice_build(list(models), None, _config(), spots=spots, settings=[own, None])
     cube_vectors = sum(len(h.segments) for l in result.layers for h in l.hatches if h.params.speed == 250)
     plain = slice_build(list(models), None, _config(), spots=spots)
-    plain_vectors = sum(len(h.segments) for l in plain.layers for h in l.hatches if np.mean(h.segments[..., 0]) < 0)
+    plain_vectors = sum(int((h.segments[..., 0].mean(axis=1) < 0).sum()) for l in plain.layers for h in l.hatches)
     assert cube_vectors == pytest.approx(2 * plain_vectors, rel=0.1)  # half the spacing, twice the lines
     assert estimate_scan_time(result.layers, 2000) > estimate_scan_time(plain.layers, 2000)
 
@@ -62,7 +62,7 @@ def test_stacked_parts_with_their_own_settings_keep_every_layer(models):
     cube, _ = models
     spots = [(0, 0, 0, 0), (0, 0, 15, 0)]  # one on top of the other, 5 mm apart
     result = slice_build([cube], None, _config(), copies=2, spots=spots)
-    assert [l.z for l in result.layers] == pytest.approx([float(i) for i in range(1, 25)])
+    assert [l.z for l in result.layers] == pytest.approx([float(i) for i in range(1, 26)])
     own = slice_build([cube, cube], None, _config(), spots=spots, settings=[None, {"contour_power": 2}])
     assert [l.z for l in own.layers] == [l.z for l in result.layers]
     gap = [l for l in own.layers if 10 < l.z < 15]

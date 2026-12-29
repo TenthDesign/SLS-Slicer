@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from typing import Callable
 
 from .orient import NO_ROTATION, Angles
-from .part import Part, MeshError, MeshReport, prepare_mesh
+from .part import Part, MeshError, MeshReport, check_fits, prepare_mesh
 from .hatching import HatchSettings
 from .layers import Layer
 from .nesting import Placement, Spot, place, plan, problems
@@ -70,7 +70,10 @@ def slice_job(
     config = (config or SliceConfig()).for_part(settings)
     # Resolve the exporter first so a bad format fails before the slow slicing.
     exporter = get_exporter(config.export_format, units=config.units)
-    part = Part(input_path, scale=config.scale, build_volume=config.build_volume, rotation=rotation)
+    mesh, report = prepare_mesh(input_path, config.scale, rotation)
+    check_fits(mesh, config.build_volume)
+    part = Part.from_mesh(_compensated(mesh, config))
+    part.report = report  # sizes as designed, with what loading found
     layers = _slice(part, config, progress)
     if output_path is not None:
         exporter.write(layers, output_path, part.bounding_box)
@@ -134,7 +137,7 @@ def slice_build(
         groups.setdefault(tuple(sorted(own[jobs[p.item]].items())), []).append(p)
     merged = place(meshes, placements)
     if len(groups) == 1:
-        part = Part.from_mesh(merged)
+        part = Part.from_mesh(_compensated(merged, config))
         (key,) = groups
         layers = _slice(part, config.for_part(dict(key)), progress)
     else:
@@ -144,7 +147,8 @@ def slice_build(
     height = float(merged.bounds[1][2])
     density = sum(m.volume for m in meshes) / (X * Y * height)
     build = BuildReport(placements=placements, height=height, density=density, warnings=warnings)
-    bounding_box = tuple(float(v) for v in merged.bounds.reshape(-1))
+    printed = _compensated(merged, config).bounds
+    bounding_box = tuple(float(v) for v in printed.reshape(-1))
     if output_path is not None:
         exporter.write(layers, output_path, bounding_box)
     reports = {}
@@ -161,6 +165,16 @@ def part_name(path: str, body: int | None = None) -> str:
     return ("" if body is None else f"Body {body + 1} · ") + os.path.basename(path)
 
 
+def _compensated(mesh, config: SliceConfig):
+    """A copy of `mesh` at the size to print, so it shrinks to the size designed.
+    Scaled about the middle of the plate and its floor."""
+    if config.shrink_factors == (1, 1, 1):
+        return mesh
+    bigger = mesh.copy()
+    bigger.apply_scale(config.shrink_factors)
+    return bigger
+
+
 def _own(config: SliceConfig, settings: dict | None) -> dict:
     """A part's own settings, keeping only the values that differ from the build's."""
     part = config.for_part(settings)  # validates them
@@ -169,8 +183,11 @@ def _own(config: SliceConfig, settings: dict | None) -> dict:
 
 def _slice_groups(meshes, groups: dict[tuple, list[Placement]], config: SliceConfig, progress) -> list[Layer]:
     """Slice each group of parts with its own settings and merge the layers by height."""
-    parts = [(Part.from_mesh(place(meshes, ps)), config.for_part(dict(key))) for key, ps in groups.items()]
-    totals = [max(1, int(part.z_max / config.layer_thickness)) for part, _ in parts]
+    parts = [
+        (Part.from_mesh(_compensated(place(meshes, ps), config)), config.for_part(dict(key)))
+        for key, ps in groups.items()
+    ]
+    totals = [max(1, round(part.z_max / config.layer_thickness)) for part, _ in parts]
     by_index: dict[int, Layer] = {}
     done = 0
     for (part, cfg), total in zip(parts, totals):
@@ -223,12 +240,15 @@ def _slice(part: Part, config: SliceConfig, progress: Progress | None = None) ->
         num_inner_contours=config.num_inner_contours,
         num_outer_contours=config.num_outer_contours,
         scan_order=config.scan_order,
+        beam_offset=config.beam_offset,
     )
     layers = slice_part(part, settings, config.layer_thickness, config.laser_settings(), progress)
     if not layers:
         height, t = part.report.size[2], config.layer_thickness
         reason = (
-            f"it is {height:.3g} mm tall, thinner than one {t:g} mm layer"
+            f"nothing is left after moving the outlines in by the {config.beam_offset:g} mm laser spot offset"
+            if config.beam_offset and height >= t
+            else f"it is {height:.3g} mm tall, thinner than one {t:g} mm layer"
             if height < t
             else f"no slice (taken every {t:g} mm) passes through it - its bodies are too thin"
         )

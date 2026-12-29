@@ -178,9 +178,7 @@ Print 20 mm and 80 mm bars along X and Y, and 20 mm and 60 mm posts along Z. For
 - scale = (big part measured - small part measured) / (big part drawn - small part drawn)
 - edge growth = small part measured - scale x 20
 
-Scale the model by 1 / scale. Move the outline in by half of the edge growth. Print again. **Pass: 80 mm within 0.3 mm.**
-
-Tenth Slicer has one scale for all directions and no edge setting yet, so it needs both added before this stage.
+In Tenth Slicer's *Calibration* settings, set *Shrink fix* to (1 / scale - 1) x 100 % (do X, Y and Z separately) and *Spot offset* to half of the edge growth. Print again. **Pass: 80 mm within 0.3 mm.**
 
 ### Stage 10: cooling
 
@@ -215,7 +213,6 @@ Date / powder batch / used-to-fresh mix / bed °C / wall °C / layer mm / feed m
 | Stage 1, in the machine | Pin carrier and lever-switch mount (not designed yet) |
 | Stage 3 | A surface temperature sensor Klipper can read. Until then the lamp output is held off |
 | Stage 4 onwards | Teensy scan firmware. Tenth Slicer now writes the file for it (its `docs/PRINTER_JOBS.md`) |
-| Stage 9 | X/Y/Z scale and edge offset in Tenth Slicer |
 
 Stage 1 can start on the bench with one bin drive (`bin_prints/BUILD.md` sections 6 and 7, with the changes in `z_drive_rev2.2/README.md`).
 

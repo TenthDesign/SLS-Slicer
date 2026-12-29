@@ -31,7 +31,7 @@ def test_layer_heights_are_exact_multiples(tmp_path):
     trimesh.creation.box(extents=[10, 10, 10]).export(str(stl))
     t = 0.1
     layers = slice_part(Part(str(stl)), HatchSettings(hatch_distance=1.0), t)
-    assert len(layers) == 99  # z = 0.1 .. 9.9; the top face at z = 10 is not a layer
+    assert len(layers) == 100  # z = 0.1 .. 10.0: 10 mm of powder for a 10 mm cube
     for i, layer in enumerate(layers, start=1):
         assert layer.z == i * t
 

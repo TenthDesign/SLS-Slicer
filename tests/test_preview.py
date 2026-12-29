@@ -80,4 +80,4 @@ def test_cli_writes_preview(tmp_path):
     out, html = tmp_path / "cube.cli", tmp_path / "cube.html"
     assert main([str(stl), "-o", str(out), "--layer", "1", "--preview", str(html), "--preview-every", "2"]) == 0
     data = _embedded(html.read_text(encoding="utf-8"))
-    assert data["total_layers"] == 9 and len(data["layers"]) == 5
+    assert data["total_layers"] == 10 and len(data["layers"]) == 5

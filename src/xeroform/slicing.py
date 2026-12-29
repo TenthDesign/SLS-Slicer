@@ -30,16 +30,20 @@ def slice_part(
     are kept: the machine still has to spread powder there. Empty slices at the
     very bottom and top are dropped.
 
+    Layer i is the powder between (i - 1) and i layer thicknesses. It is cut
+    through its middle and reported at its top, z = i * layer_thickness, so a
+    10 mm part gets 100 layers of 0.1 mm.
+
     progress(done, total) is called after every slice; raise from it to cancel.
     """
     hatcher = settings.make_hatcher()
     layers: list[Layer] = []
     z_max = part.z_max
-    total = max(1, int(z_max / layer_thickness))
+    total = max(1, round(z_max / layer_thickness))
     i = 1
     # z from the index, not a running sum, so float error can't accumulate.
-    while (z := i * layer_thickness) < z_max:
-        boundaries = part.raw_slice(z)
+    while (z := i * layer_thickness) - layer_thickness / 2 < z_max:
+        boundaries = part.raw_slice(z - layer_thickness / 2)
         if boundaries:
             hatcher.hatchAngle = settings.angle_for_layer(i - 1)  # by height, the same for every part
             pyslm_layer = hatcher.hatch(boundaries)
