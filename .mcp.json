@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "spannercg": {
+      "type": "stdio",
+      "command": "npx",
+      "args": ["-y", "@google-cloud/spannercg", "serve", "--mcp"],
+      "tools": ["*"]
+    }
+  }
+}

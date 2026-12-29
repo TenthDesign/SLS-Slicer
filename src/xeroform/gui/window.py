@@ -36,6 +36,7 @@ from ..part import MeshError, prepare_mesh
 from ..pipeline import SliceResult, slice_project
 from ..project import Project
 from ..tightpack import ANY_WAY_UP, UPRIGHT, pack_tight
+from ..simulation import summarize_build_thermal
 from ..summary import hms, summary_lines
 from . import theme
 from .constants import APP_NAME, FLIPBOOK_FPS, MODEL_FILTER, REPO_URL, THEME_ICONS, THEME_NAMES
@@ -82,6 +83,7 @@ class MainWindow(WindowLayoutMixin, ProjectsMixin, PlaybackMixin, QMainWindow):
         self.result_jobs: list[str] = []
         self.result_config = None
         self.stale = False
+        self._revision = 0
         self.tasks: set[Task] = set()
         self.slicing: Task | None = None
         self._themed: list = []  # widgets with a restyle() to call on theme change
@@ -276,6 +278,7 @@ class MainWindow(WindowLayoutMixin, ProjectsMixin, PlaybackMixin, QMainWindow):
         )
 
     def _changed(self) -> None:
+        self._revision += 1
         self.dirty = True
         if self.result is not None:
             self.stale = True
@@ -303,6 +306,8 @@ class MainWindow(WindowLayoutMixin, ProjectsMixin, PlaybackMixin, QMainWindow):
 
     def _set_view_option(self, name: str, on: bool) -> None:
         self.view.set_option(name, on)
+        if name == "show_thermal" and self.result and self.view_switch.index() == LAYERS:
+            self._layer_changed(self.slider.value())
 
     def _view_changed(self, i: int) -> None:
         self.views.setCurrentIndex(i)
@@ -343,6 +348,7 @@ class MainWindow(WindowLayoutMixin, ProjectsMixin, PlaybackMixin, QMainWindow):
         finally:
             self._restoring = False
         self._arranged_key = self._layout_key()  # the places restored belong to this state
+        self._revision += 1
         self.dirty = True
         if self.result is not None:
             self.stale = True
@@ -766,43 +772,58 @@ class MainWindow(WindowLayoutMixin, ProjectsMixin, PlaybackMixin, QMainWindow):
             self.report.setPlainText(f"Settings problem: {e}")
             return None
         project = Project(parts=self.parts.parts(), config=config)
-        jobs, key = self.parts.jobs(), self._layout_key()
+        jobs, key, revision = self.parts.jobs(), self._layout_key(), self._revision
 
         def run(progress):
             progress("Loading and packing models")
             step = lambda done, total: progress("Slicing layer", done, total)  # noqa: E731
-            return slice_project(project, None, step)
+            result = slice_project(project, None, step)
+            progress("Estimating layer thermal map")
+            thermal = summarize_build_thermal(
+                result.layers,
+                config.layer_thickness,
+                config.jump_speed,
+                plate=config.build_volume[:2] if config.build_volume else None,
+                grid_max_cells=48,
+            )
+            return result, thermal
 
         self._stop_playback()
         self.report.setPlainText(f"Slicing {len(jobs)} part{'s' if len(jobs) > 1 else ''}…")
-        self.slicing = self._run(Task(run), lambda r: self._sliced(r, jobs, config, key), "Slicing")
+        self.slicing = self._run(
+            Task(run), lambda payload: self._sliced(*payload, jobs, config, key, revision), "Slicing"
+        )
         return self.slicing
 
-    def _sliced(self, result: SliceResult, jobs: list[str], config, key) -> None:
-        self.result, self.result_jobs, self.result_config, self.stale = result, jobs, config, False
-        self.report.setPlainText("\n".join(summary_lines(result, config)))
+    def _sliced(self, result: SliceResult, thermal, jobs: list[str], config, key, revision: int) -> None:
+        stale = revision != self._revision
+        self.result, self.result_jobs, self.result_config, self.stale = result, jobs, config, stale
+        self.report.setPlainText("\n".join(summary_lines(result, config, thermal=thermal)))
         plate = config.build_volume[:2] if config.build_volume else None
-        self.view.set_layers(result.layers, plate)
+        self.view.set_layers(result.layers, plate, config.layer_thickness, config.jump_speed)
         self.stack_view.set_layers(result.layers)
         self.slider.setRange(0, len(result.layers) - 1)
         self.slider.setValue(0)
         self.slider.setEnabled(True)
         self.top_z.setText(f"{result.layers[-1].z:.1f}")
         self.bottom_z.setText(f"{result.layers[0].z:.1f}")
-        if result.build is not None and key == self._layout_key():  # show the plate as sliced
+        if result.build is not None and not stale and key == self._layout_key():  # show the plate as sliced
             rows = self.parts.rows()
             owners = [(row, c) for row, (_, copies) in enumerate(rows) for c in range(copies)]
             self._apply_spots(rows, [(owners[p.item], p.spot) for p in result.build.placements])
             self._arranged_key = key
             self.history.amend()
             self._refresh_plate()
-        self._fill_tiles(result, jobs, config)
+        self._fill_tiles(result, jobs, config, thermal)
         self.view_switch.set_index(LAYERS)
         self._layer_changed(0)
         self._refresh()
-        self.toast(f"Sliced {len(result.layers)} layers.")
+        if stale:
+            self.toast("Settings or parts changed during slicing; slice again before exporting.", "warning")
+        else:
+            self.toast(f"Sliced {len(result.layers)} layers.")
 
-    def _fill_tiles(self, result: SliceResult, jobs: list[str], config) -> None:
+    def _fill_tiles(self, result: SliceResult, jobs: list[str], config, thermal=None) -> None:
         seconds = estimate_scan_time(result.layers, config.jump_speed)
         height = result.bounding_box[5] if result.bounding_box else 0
         self.tiles["layers"].set(f"{len(result.layers):,}", f"{config.layer_thickness:g} mm each")
@@ -817,6 +838,22 @@ class MainWindow(WindowLayoutMixin, ProjectsMixin, PlaybackMixin, QMainWindow):
             "Fill power / (speed × hatch spacing) - the main number to tune per powder"
             + (" (parts with their own settings differ)" if result.own_settings else ""),
         )
+        if thermal is None:
+            thermal = summarize_build_thermal(
+                result.layers,
+                config.layer_thickness,
+                config.jump_speed,
+                plate=config.build_volume[:2] if config.build_volume else None,
+                grid_max_cells=48,
+            )
+        if thermal.total_energy_j > 0:
+            self.tiles["peak_temp"].set(
+                f"~{thermal.peak_temp_c:.0f} °C",
+                f"Qualitative 2D peak estimate at layer {thermal.hottest_layer_index + 1} "
+                f"(z {thermal.hottest_layer_z:.3f} mm), {thermal.total_energy_j:.1f} J total. " + thermal.model_note,
+            )
+        else:
+            self.tiles["peak_temp"].set("–", thermal.model_note)
 
     def _layer_changed(self, i: int) -> None:
         if not self.result:
@@ -833,10 +870,15 @@ class MainWindow(WindowLayoutMixin, ProjectsMixin, PlaybackMixin, QMainWindow):
                 f"{len(layer.contours)} contours ({holes} around holes) · "
                 f"{layer.num_hatch_vectors} hatch vectors · {seconds:.1f} s"
             )
+            if self.view.show_thermal and (tmap := self.view.thermal_map(i)) is not None:
+                what += f" · est. peak {tmap.peak_temp_c:.0f} °C ({tmap.total_energy_j:.2f} J)"
+                self.layer_info.setToolTip("\n".join([tmap.model_note, *tmap.warnings]))
+            else:
+                self.layer_info.setToolTip("")
         else:
             what = "powder only (gap between stacked parts)"
+            self.layer_info.setToolTip("")
         self.layer_info.setText(f"Layer {i + 1} of {len(self.result.layers)} · z {layer.z:.3f} mm · {what}")
-        self.layer_info.setToolTip("")
 
     def _step(self, delta: int) -> None:
         if self.slider.isEnabled():

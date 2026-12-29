@@ -63,15 +63,23 @@ def test_preview_handles_empty_layers():
 
 
 def test_preview_includes_laser_params_and_time(ring_layers):
-    data = preview_data(ring_layers, jump_speed=2000)
+    data = preview_data(ring_layers, jump_speed=2000, layer_thickness=2.0)
     cfg = SliceConfig()
     for pl in data["layers"]:
         assert pl["params"]["contour"] == [cfg.contour_power, cfg.contour_speed]
         assert pl["params"]["hatch"] == [cfg.hatch_power, cfg.hatch_speed]
+        assert pl["thermal"]["total_energy_j"] > 0
+        assert pl["thermal"]["peak_temp_c"] >= 170.0
+    assert data["layers"][0]["thermal"]["nx"] > 0
+    assert len(data["layers"][0]["thermal"]["grid"]) == (
+        data["layers"][0]["thermal"]["nx"] * data["layers"][0]["thermal"]["ny"]
+    )
     assert data["total_time_s"] == pytest.approx(estimate_scan_time(ring_layers, 2000))
     assert data["total_time_s"] == pytest.approx(sum(pl["stats"]["time_s"] for pl in data["layers"]))
-    # without a jump speed there is no time estimate
-    assert preview_data(ring_layers)["total_time_s"] is None
+    # without a jump speed there is no time or thermal estimate
+    plain = preview_data(ring_layers)
+    assert plain["total_time_s"] is None
+    assert all(pl["thermal"] is None for pl in plain["layers"])
 
 
 def test_cli_writes_preview(tmp_path):

@@ -1,4 +1,4 @@
-"""Is there a newer XeroForm? Asks GitHub at most once a day, and says how to update.
+"""Is there a newer Tenth Slicer? Asks GitHub at most once a day, and says how to update.
 
 GitHub answers /releases/latest with a redirect to the newest release's tag, so
 one small request (no API, no rate limit) tells the latest version. Nothing
@@ -18,7 +18,7 @@ from .constants import REPO_URL
 
 LATEST_URL = f"{REPO_URL}/releases/latest"
 CHECK_EVERY = 20 * 3600  # seconds between automatic checks
-_INSTALL = "https://raw.githubusercontent.com/oumarknt31/xeroform-slicer/main/install"
+_INSTALL = f"{REPO_URL.replace('https://github.com/', 'https://raw.githubusercontent.com/')}/main/install"
 
 
 def version_in(url: str) -> str | None:
@@ -35,7 +35,7 @@ def is_newer(candidate: str, current: str = __version__) -> bool:
 
 
 def install_command(platform: str = sys.platform) -> str:
-    """The one-line installer for this computer; running it again updates XeroForm."""
+    """The one-line installer for this computer; running it again updates Tenth Slicer."""
     if platform.startswith("win"):
         return f"irm {_INSTALL}/install-windows.ps1 | iex"
     if platform == "darwin":
@@ -61,7 +61,7 @@ class UpdateChecker(QObject):
     def check(self) -> QNetworkReply:
         request = QNetworkRequest(QUrl(LATEST_URL))
         request.setAttribute(QNetworkRequest.RedirectPolicyAttribute, QNetworkRequest.ManualRedirectPolicy)
-        request.setHeader(QNetworkRequest.UserAgentHeader, f"XeroForm/{__version__}")
+        request.setHeader(QNetworkRequest.UserAgentHeader, f"TenthSlicer/{__version__}")
         request.setTransferTimeout(15000)
         reply = self.net.head(request)
         reply.finished.connect(lambda: self._answered(reply))

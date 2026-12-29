@@ -7,7 +7,7 @@ name = "xeroform"
 dynamic = ["version"]   # from xeroform.__version__
 description = "XeroForm Slicer: open-source SLS slicing (3D models -> laser tool-paths) for the XeroForm printer"
 readme = "README.md"
-requires-python = ">=3.9"
+requires-python = ">=3.11"
 authors = [{ name = "Oumar Kante" }]
 license = "MIT"
 keywords = ["SLS", "selective laser sintering", "3D printing", "slicer", "additive manufacturing"]
@@ -33,10 +33,11 @@ dependencies = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/oumarknt31/xeroform-slicer"
-Download = "https://github.com/oumarknt31/xeroform-slicer/releases/latest"
-Issues = "https://github.com/oumarknt31/xeroform-slicer/issues"
-Changelog = "https://github.com/oumarknt31/xeroform-slicer/blob/main/CHANGELOG.md"
+Homepage = "https://github.com/elishahalperin-ctrl/sls-slicer"
+Releases = "https://github.com/elishahalperin-ctrl/sls-slicer/releases"
+Issues = "https://github.com/elishahalperin-ctrl/sls-slicer/issues"
+Changelog = "https://github.com/elishahalperin-ctrl/sls-slicer/blob/main/CHANGELOG.md"
+Upstream = "https://github.com/oumarknt31/xeroform-slicer"
 
 [project.optional-dependencies]
 dev = ["pytest>=7.0", "ruff>=0.6"]
@@ -62,7 +63,7 @@ testpaths = ["tests"]   # hardware/ has its own scripts
 
 [tool.ruff]
 line-length = 120
-target-version = "py39"
+target-version = "py311"
 
 [tool.ruff.format]
 quote-style = "double"

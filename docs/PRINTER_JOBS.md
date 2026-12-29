@@ -1,7 +1,9 @@
 # Print jobs: driving the motors and the laser
 
-Nothing in here has run on a real printer yet. The Klipper half has been run in Klipper's own offline mode.
-The laser half has been checked by a second reader in the tests, but no laser controller exists to read it.
+**Hardware status: no-go for real operation.** Nothing in here has run on a real printer yet. The Klipper half has
+only run in Klipper's offline mode. The laser half has been checked by a second reader in the tests, but no laser
+controller exists to read it. Keep motor and laser operation blocked until hardware door interlocks, E-stop,
+controller firmware, sensor mounts, and the full motion/thermal cycle are physically verified.
 
 ## How a print runs
 

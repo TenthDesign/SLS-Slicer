@@ -11,13 +11,23 @@ offline mode, not on a real printer.
 | [`hardware/`](hardware/README.md) | Printer CAD, cut files, print files and the tuning guide |
 
 Tenth Slicer is based on [XeroForm Slicer](https://github.com/oumarknt31/xeroform-slicer) by Oumar Kante, used under
-the MIT [license](LICENSE). The rest of this page is XeroForm's guide with our additions. Its badges, download links and
-one-line installers still point to XeroForm, not to Tenth Slicer. Run Tenth Slicer from this source for now.
+the MIT [license](LICENSE). The rest of this page is XeroForm's guide with our additions. Note: this repository does
+not publish packaged Tenth Slicer releases yet, so run Tenth Slicer from source for now (installer scripts in
+`install/` target `elishahalperin-ctrl/sls-slicer` releases once published).
+
+## Hardware status & license
+
+- **No-go for live motor/laser operation:** no finished Tenth printer has been built or physically validated. Keep
+  motor/laser operation blocked until hardware door interlocks, E-stop, laser/controller firmware, sensor mounts, and
+  the full motion/thermal cycle are physically verified. The software handshake is not a safety system.
+- **Hardware reuse rights:** no licence has been chosen for `hardware/` CAD/production files yet; the MIT
+  [license](LICENSE) covers the slicer software only. Treat `hardware/` as all rights reserved until a hardware licence
+  is added.
 
 ## XeroForm Slicer
 
-[![Tests](https://github.com/oumarknt31/xeroform-slicer/actions/workflows/tests.yml/badge.svg)](https://github.com/oumarknt31/xeroform-slicer/actions/workflows/tests.yml)
-[![Latest release](https://img.shields.io/github/v/release/oumarknt31/xeroform-slicer)](https://github.com/oumarknt31/xeroform-slicer/releases/latest)
+[![Tests](https://github.com/elishahalperin-ctrl/sls-slicer/actions/workflows/tests.yml/badge.svg)](https://github.com/elishahalperin-ctrl/sls-slicer/actions/workflows/tests.yml)
+[![Latest release](https://img.shields.io/github/v/release/elishahalperin-ctrl/sls-slicer)](https://github.com/elishahalperin-ctrl/sls-slicer/releases/latest)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 XeroForm Slicer is the open-source slicer for the XeroForm low-cost SLS
@@ -36,16 +46,24 @@ slicing library.
 
 ## Install the app
 
-Each command below installs or updates XeroForm. No Python is needed and no
-security prompt appears.
+Packaged releases for Tenth Slicer are not published yet; run from source for now:
+
+```bash
+python3.11 -m venv .venv
+.venv/bin/pip install -e ".[dev,gui]"
+.venv/bin/xeroform-gui
+```
+
+Once releases are published on `elishahalperin-ctrl/sls-slicer`, the installer scripts in `install/` will pull from
+that repository:
 
 ```bash
 # Mac (Terminal)
-curl -fsSL https://raw.githubusercontent.com/oumarknt31/xeroform-slicer/main/install/install-mac.sh | sh
+curl -fsSL https://raw.githubusercontent.com/elishahalperin-ctrl/sls-slicer/main/install/install-mac.sh | sh
 # Windows (PowerShell)
-irm https://raw.githubusercontent.com/oumarknt31/xeroform-slicer/main/install/install-windows.ps1 | iex
+irm https://raw.githubusercontent.com/elishahalperin-ctrl/sls-slicer/main/install/install-windows.ps1 | iex
 # Linux (x86-64)
-curl -fsSL https://raw.githubusercontent.com/oumarknt31/xeroform-slicer/main/install/install-linux.sh | sh
+curl -fsSL https://raw.githubusercontent.com/elishahalperin-ctrl/sls-slicer/main/install/install-linux.sh | sh
 ```
 
 The installer picks the right build for your computer, checks the download

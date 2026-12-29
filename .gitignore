@@ -19,6 +19,7 @@ dist/
 # OS / tooling
 .DS_Store
 .serena/
+.claude/state/
 
 # Build outputs (python tools/make_icons.py, pyinstaller packaging/xeroform.spec)
 packaging/*.icns

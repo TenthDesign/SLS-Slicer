@@ -13,6 +13,23 @@ from .boards import BOARDS
 
 FORMAT = "tenth-machine"
 VERSION = 1
+HEATER_GROUPS = ("piston", "walls", "lamps")
+HEATER_BINS = ("build", "feed")
+SENSOR_TYPES = (
+    "Generic 3950",
+    "EPCOS 100K B57560G104F",
+    "ATC Semitec 104GT-2",
+    "ATC Semitec 104NT-4-R025H42G",
+    "NTC 100K MGB18-104F39050L32",
+    "Honeywell 100K 135-104LAG-J01",
+    "SliceEngineering 450",
+    "TDK NTCG104LH104JT1",
+    "PT1000",
+)
+
+
+def _has_control_chars(value: str) -> bool:
+    return any(ord(ch) < 32 or ord(ch) == 127 for ch in value)
 
 
 class JobError(ValueError):
@@ -123,6 +140,8 @@ class MachineProfile:
     def validate(self) -> None:
         from .lasers import LASER_WRITERS
 
+        if _has_control_chars(self.name):
+            raise JobError("Printer name can't contain control characters.")
         if self.board not in BOARDS:
             raise JobError(f"Unknown board {self.board!r}. Available: {', '.join(BOARDS)}.")
         if self.laser.writer not in LASER_WRITERS:
@@ -156,8 +175,19 @@ class MachineProfile:
         for h in self.heaters:
             if not h.name.replace("_", "").isalnum() or not h.name.islower():
                 raise JobError(f"Heater name {h.name!r}: use small letters, digits and _.")
-            if "\n" in h.sensor_type:
-                raise JobError(f"Heater {h.name}: bad sensor type.")
+            if not isinstance(h.group, str) or h.group not in HEATER_GROUPS:
+                raise JobError(f"Heater {h.name}: unknown group {h.group!r}. Use one of {', '.join(HEATER_GROUPS)}.")
+            if h.bin is not None and (not isinstance(h.bin, str) or h.bin not in HEATER_BINS):
+                raise JobError(f"Heater {h.name}: unknown bin {h.bin!r}. Use one of {', '.join(HEATER_BINS)}.")
+            if (
+                not isinstance(h.sensor_type, str)
+                or _has_control_chars(h.sensor_type)
+                or h.sensor_type not in SENSOR_TYPES
+            ):
+                raise JobError(
+                    f"Heater {h.name}: unsupported sensor type {h.sensor_type!r}. "
+                    f"Use one of: {', '.join(SENSOR_TYPES)}."
+                )
             if h.output not in b.heaters:
                 raise JobError(f"{b.name} has no heater output {h.output!r} (for {h.name}).")
             if h.sensor is not None and h.sensor not in b.temps:

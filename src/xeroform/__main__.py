@@ -161,7 +161,14 @@ def main(argv=None) -> int:
     print("\n".join(summary_lines(result, cfg, args.output)))
     if args.preview:
         title = os.path.basename(args.inputs[0]) if not several else f"build: {len(result.build.placements)} parts"
-        write_preview(layers, args.preview, title=title, every=args.preview_every, jump_speed=cfg.jump_speed)
+        write_preview(
+            layers,
+            args.preview,
+            title=title,
+            every=args.preview_every,
+            jump_speed=cfg.jump_speed,
+            layer_thickness=cfg.layer_thickness,
+        )
         print(f"Preview -> {args.preview}")
     return _write_job(args, layers, cfg)
 
@@ -177,7 +184,12 @@ def _slice_project(args) -> int:
     if args.preview:
         title = os.path.splitext(os.path.basename(args.inputs[0]))[0]
         write_preview(
-            result.layers, args.preview, title=title, every=args.preview_every, jump_speed=project.config.jump_speed
+            result.layers,
+            args.preview,
+            title=title,
+            every=args.preview_every,
+            jump_speed=project.config.jump_speed,
+            layer_thickness=project.config.layer_thickness,
         )
         print(f"Preview -> {args.preview}")
     return _write_job(args, result.layers, project.config)
