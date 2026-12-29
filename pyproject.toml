@@ -57,6 +57,9 @@ version = { attr = "xeroform.__version__" }
 [tool.setuptools.package-data]
 "xeroform.gui" = ["assets/*.svg"]
 
+[tool.pytest.ini_options]
+testpaths = ["tests"]   # hardware/ has its own scripts
+
 [tool.ruff]
 line-length = 120
 target-version = "py39"
