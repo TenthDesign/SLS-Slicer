@@ -16,8 +16,13 @@ Two controllers share the work, because Klipper can't drive galvo mirrors.
    the way it will move while printing, so the nut's slack is already taken up. The job waits for you to fill the feed bin.
 2. `SLS_PREHEAT` heats and soaks. It is left out when every temperature is 0.
 3. For every layer, `SLS_LAYER` lowers the build bed, raises the feed bed, and rolls the powder across and back.
-4. `SLS_LASER` tells the laser controller to scan, and the job waits for its answer.
-5. `SLS_FINISH` switches the heaters off.
+   The first 30 and last 20 layers are powder only, a warm mattress under the parts and a blanket over them.
+4. On a layer with parts, the job waits 3 s so the fresh powder warms, then `SLS_LASER` tells the laser controller
+   to scan, and the job waits for its answer.
+5. If anything was heated, `SLS_COOL` steps every heater's target down 1 °C at a time, at 0.5 °C a minute, to 50 °C.
+   That is about 4 hours from 170 °C. A lower target can't cool the powder faster than it cools on its own, so this
+   only caps the speed. The waits are short lines in `motion.gcode`, so the job can still be paused or cancelled.
+6. `SLS_FINISH` switches the heaters off.
 
 The build bed only ever goes down and the feed bed only ever goes up. `printer.cfg` stops the job if a layer would go backwards.
 
@@ -81,6 +86,10 @@ In **Export print job**, *Save as…* writes the profile as a small text file. E
 | `process.feed_ratio` | powder fed per layer height, rounded up to a whole motor step |
 | `process.build_level` | **measure**: piston level with the deck, mm above its sensor |
 | `process.*_temp` | 0 = no heat. Find these with TUNING.md |
+| `process.base_layers`, `cover_layers` | powder-only layers under and over the parts, 30 and 20 |
+| `process.spread_wait` | seconds between spreading a layer with parts and scanning it, 3 |
+| `process.cool_rate` | °C a minute the heat steps down after the last layer, 0.5. 0 switches it straight off |
+| `process.open_temp` | °C where the cooldown ends. Leave the bins shut until the powder is below it, 50 |
 | `heaters` | which output and which sensor. `sensor: null` holds the output off |
 | `laser.writer` | `tenth` or `gcode` |
 | `laser.handshake` | `false` = no laser controller connected, motors and powder only |

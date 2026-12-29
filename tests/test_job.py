@@ -11,6 +11,7 @@ from xeroform.__main__ import main
 from xeroform.config import SliceConfig
 from xeroform.job import BUILTIN_PROFILES, JobError, MachineProfile, builtin_profile, make_job, printer_cfg, write_job
 from xeroform.job.boards import BOARDS
+from xeroform.job.klipper import motion_gcode
 from xeroform.layers import Contour, Hatch, Layer, ScanParams
 
 
@@ -51,7 +52,17 @@ def test_base_cover_and_empty_layers_still_get_powder_but_no_laser():
     job, m = job_for(count=5, empty=(3,))
     assert len(job.recoats) == m.process.base_layers + 5 + m.process.cover_layers
     assert [s.number for s in job.scans] == [1, 2, 3, 4]  # the laser controller counts without gaps
-    assert [r.number for r in job.recoats if r.scan] == [11, 12, 14, 15]
+    b = m.process.base_layers
+    assert [r.number for r in job.recoats if r.scan] == [b + 1, b + 2, b + 4, b + 5]
+
+
+def test_one_feed_bin_holds_the_mattress_blanket_and_89_mm_of_parts():
+    m = builtin_profile()
+    assert (m.process.base_layers, m.process.cover_layers) == (30, 20)
+    job, _ = job_for(m, count=891)  # 0.1 mm layers: the bin gives 941 layers of 0.12 mm feed
+    assert len(job.recoats) == 941
+    with pytest.raises(JobError, match="feed bin"):
+        job_for(m, count=892)
 
 
 def test_builds_the_printer_cannot_make_are_refused():
@@ -79,9 +90,86 @@ def test_gcode_has_no_pins_and_is_the_same_for_every_board(tmp_path):
             assert re.fullmatch(r";.*|SLS_[A-Z]+( [A-Z]+=[\w.-]+)*|G4 P\d+", line), line
     assert len(set(texts)) == 1
     assert not re.search(r"\bP[A-I]\d", texts[0])
-    # one handover per scanned layer, right after its powder
+    # one handover per scanned layer, right after its powder and a 3 s wait for it to warm
     lines = texts[0].splitlines()
-    assert [i for i, x in enumerate(lines) if x.startswith("SLS_LASER")] == [14, 16, 18]
+    handovers = [i for i, x in enumerate(lines) if x.startswith("SLS_LASER")]
+    assert len(handovers) == 3
+    for i in handovers:
+        assert lines[i - 1] == "G4 P3000" and lines[i - 2].startswith("SLS_LAYER")
+    # no heat in the built-in profiles yet, so no cooldown
+    assert "SLS_COOL" not in texts[0] and lines[-1] == "SLS_FINISH"
+
+
+def heated(**process):
+    m = builtin_profile()
+    m.process.piston_temp, m.process.wall_temp = 150, 140
+    for k, v in process.items():
+        setattr(m.process, k, v)
+    m.validate()
+    job, _ = job_for(m)
+    return motion_gcode(job, m).splitlines()
+
+
+def cooldown_steps(lines):
+    """[(targets, seconds waited after them)] for each SLS_COOL line."""
+    steps = []
+    for line in lines:
+        if line.startswith("SLS_COOL"):
+            steps.append([dict(kv.split("=") for kv in line.split()[1:]), 0.0])
+        elif steps and line.startswith("G4 P"):
+            steps[-1][1] += int(line[4:]) / 1000
+    return [({k: float(v) for k, v in t.items()}, s) for t, s in steps]
+
+
+def test_cooldown_steps_the_heat_down_half_a_degree_a_minute():
+    lines = heated()
+    first = lines.index(next(x for x in lines if x.startswith("SLS_COOL")))
+    assert first > max(i for i, x in enumerate(lines) if x.startswith("SLS_LASER"))  # after the last layer
+    assert lines[-1] == "SLS_FINISH"
+    steps = cooldown_steps(lines)
+    assert len(steps) == 100
+    assert steps[0][0] == {"PISTON": 149, "WALLS": 139, "LAMPS": 0}
+    assert steps[-1][0] == {"PISTON": 50, "WALLS": 50, "LAMPS": 0}
+    assert {s for _, s in steps} == {120}  # 1 C every 2 minutes
+    assert sum(s for _, s in steps) == 200 * 60  # 150 to 50 C at 0.5 C a minute
+    for (a, _), (b, _) in zip(steps, steps[1:]):
+        assert all(0 <= a[g] - b[g] <= 1 for g in a)
+    # every wait is short, so the job can still be paused or cancelled
+    assert all(int(x[4:]) <= 10000 for x in lines if x.startswith("G4 P"))
+
+
+def test_cooldown_and_spread_wait_settings():
+    steps = cooldown_steps(heated(piston_temp=150.5, cool_rate=2))
+    assert len(steps) == 101 and steps[0][0]["PISTON"] == 149.5
+    assert steps[-1][1] == 15  # the last half degree
+    assert sum(s for _, s in steps) == 100.5 * 30
+    assert cooldown_steps(heated(cool_rate=0)) == []  # heaters straight off, as before
+    assert cooldown_steps(heated(open_temp=145))[-1][0] == {"PISTON": 145, "WALLS": 140, "LAMPS": 0}
+    lines = heated(spread_wait=0)
+    assert all(not lines[i - 1].startswith("G4") for i, x in enumerate(lines) if x.startswith("SLS_LASER"))
+    lines = heated(spread_wait=12.5)
+    i = lines.index(next(x for x in lines if x.startswith("SLS_LASER")))
+    assert lines[i - 2 : i] == ["G4 P10000", "G4 P2500"]
+    m = builtin_profile()
+    for name, value in (("cool_rate", 0.05), ("cool_rate", -1), ("spread_wait", -1), ("open_temp", -1)):
+        m = builtin_profile()
+        setattr(m.process, name, value)
+        with pytest.raises(JobError, match=name):
+            m.validate()
+
+
+def test_cool_and_finish_macros():
+    m = builtin_profile()
+    m.process.open_temp = 45
+    text = printer_cfg(m)
+    cool = text.split("[gcode_macro SLS_COOL]")[1].split("\n[")[0]
+    assert "SET_PIN PIN=laser_start VALUE=0" in cool  # the laser is done for good
+    assert "TEMPERATURE_WAIT" not in cool  # sets targets and moves on: the waits are in motion.gcode
+    for h in m.heaters:
+        assert (f"HEATER={h.name} " in cool) == (h.sensor is not None)
+    assert "below 45 C" in text.split("[gcode_macro SLS_FINISH]")[1].split("\n[")[0]
+    m.laser.handshake = False
+    assert "laser_start" not in printer_cfg(m)
 
 
 @pytest.mark.parametrize("key", BUILTIN_PROFILES)

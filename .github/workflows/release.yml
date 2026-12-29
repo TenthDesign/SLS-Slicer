@@ -47,7 +47,7 @@ jobs:
 
       - name: Check the build starts and slices (macOS)
         if: runner.os == 'macOS'
-        run: dist/XeroForm.app/Contents/MacOS/XeroForm --smoke-test
+        run: 'dist/Tenth Slicer.app/Contents/MacOS/XeroForm' --smoke-test  # packaging/xeroform.spec names the app
       - name: Check the build starts and slices (Linux)
         if: runner.os == 'Linux'
         run: dist/XeroForm/XeroForm --smoke-test
@@ -60,7 +60,7 @@ jobs:
 
       - name: Package (macOS)
         if: runner.os == 'macOS'
-        run: ditto -c -k --keepParent dist/XeroForm.app "$ASSET.zip"
+        run: ditto -c -k --keepParent "dist/Tenth Slicer.app" "$ASSET.zip"
       - name: Package (Windows)
         if: runner.os == 'Windows'
         shell: pwsh

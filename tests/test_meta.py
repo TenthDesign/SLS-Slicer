@@ -2,6 +2,7 @@
 
 import importlib.metadata
 import pathlib
+import re
 
 import xeroform
 
@@ -20,3 +21,14 @@ def test_license_files():
 
 def test_changelog_has_this_version():
     assert f"## {xeroform.__version__} " in (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+
+
+def test_macos_release_uses_the_app_the_spec_builds():
+    spec = (ROOT / "packaging" / "xeroform.spec").read_text(encoding="utf-8")
+    app = re.search(r'BUNDLE\(.*?name="([^"]+\.app)"', spec, re.S).group(1)
+    exe = re.search(r'EXE\(.*?name="([^"]+)"', spec, re.S).group(1)
+    release = (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
+    assert app == "Tenth Slicer.app"
+    assert f"'dist/{app}/Contents/MacOS/{exe}' --smoke-test" in release
+    assert f'--keepParent "dist/{app}"' in release
+    assert "dist/XeroForm.app" not in release
