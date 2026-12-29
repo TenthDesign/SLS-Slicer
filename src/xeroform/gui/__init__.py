@@ -72,7 +72,7 @@ def smoke_test() -> int:
         window.dirty = False
         window.close()
         tls = QSslSocket.supportsSsl()
-        ok = len(layers) == 9 and [p.size[2] < 11 for p in packed] == [True, True] and os.path.getsize(out) > 0 and tls
+        ok = len(layers) == 10 and [p.size[2] < 11 for p in packed] == [True, True] and os.path.getsize(out) > 0 and tls
     backend = QSslSocket.activeBackend() if tls else "none"
     print(f"{APP_NAME} smoke test: {'ok' if ok else 'FAILED'} ({len(layers)} layers, TLS: {backend})")
     return 0 if ok else 1
