@@ -53,7 +53,7 @@ first time.
 If there is no **Open Anyway** button, run this in Terminal instead:
 
 ```bash
-xattr -dr com.apple.quarantine /Applications/XeroForm.app
+xattr -dr com.apple.quarantine "/Applications/Tenth Slicer.app"
 ```
 
 On macOS 14 and older you can also right-click XeroForm ▸ **Open** ▸ **Open**.

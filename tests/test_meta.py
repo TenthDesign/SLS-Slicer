@@ -32,3 +32,8 @@ def test_macos_release_uses_the_app_the_spec_builds():
     assert f"'dist/{app}/Contents/MacOS/{exe}' --smoke-test" in release
     assert f'--keepParent "dist/{app}"' in release
     assert "dist/XeroForm.app" not in release
+    # the Mac installer unpacks the same app
+    installer = (ROOT / "install" / "install-mac.sh").read_text(encoding="utf-8")
+    assert f'"$tmp/unpacked/{app}"' in installer and "XeroForm.app" not in installer
+    check = (ROOT / ".github" / "workflows" / "install-test.yml").read_text(encoding="utf-8")
+    assert check.count(f"/{app}/Contents/MacOS/{exe}") == 2 and "XeroForm.app" not in check

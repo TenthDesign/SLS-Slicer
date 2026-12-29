@@ -45,7 +45,7 @@ if [ -z "$expected" ] || [ "$expected" != "$actual" ]; then
 fi
 
 ditto -x -k "$tmp/$file" "$tmp/unpacked"
-[ -d "$tmp/unpacked/XeroForm.app" ] || fail "the download doesn't contain XeroForm.app."
+[ -d "$tmp/unpacked/Tenth Slicer.app" ] || fail "the download doesn't contain Tenth Slicer.app."
 
 mkdir -p "$DEST" 2>/dev/null || true
 if [ ! -w "$DEST" ]; then
@@ -53,7 +53,7 @@ if [ ! -w "$DEST" ]; then
   mkdir -p "$DEST"
 fi
 DEST=$(cd "$DEST" && pwd)
-app="$DEST/XeroForm.app"
+app="$DEST/Tenth Slicer.app"
 
 if pgrep -f "$app/Contents/MacOS/XeroForm" >/dev/null 2>&1; then
   echo "XeroForm is running. Save your work and quit it (Cmd-Q). Waiting up to 2 minutes..."
@@ -65,9 +65,9 @@ if pgrep -f "$app/Contents/MacOS/XeroForm" >/dev/null 2>&1; then
   done
 fi
 
-staged="$DEST/.XeroForm-new.app"
+staged="$DEST/.Tenth Slicer-new.app"
 rm -rf "$staged" "$app.old"
-ditto "$tmp/unpacked/XeroForm.app" "$staged"
+ditto "$tmp/unpacked/Tenth Slicer.app" "$staged"
 xattr -dr com.apple.quarantine "$staged" 2>/dev/null || true
 if [ -d "$app" ]; then
   mv "$app" "$app.old"
