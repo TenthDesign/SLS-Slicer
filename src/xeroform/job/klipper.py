@@ -9,6 +9,7 @@ of range, and homes each side of the roller to its own sensor.
 """
 
 from __future__ import annotations
+import math
 
 from .boards import BOARDS
 from .profile import MachineProfile
@@ -30,9 +31,37 @@ def motion_gcode(job, machine: MachineProfile) -> str:
     for r in job.recoats:
         out.append(f"SLS_LAYER N={r.number} BUILD={r.build_down:.4f} FEED={r.feed_up:.4f}")
         if r.scan is not None and machine.laser.handshake:
+            out += _wait(p.spread_wait)  # fresh powder warms before the laser starts
             out.append(f"SLS_LASER N={r.scan.number} TIMEOUT={round(r.scan.seconds * 2 + 30)}")
+    out += cooldown(p)
     out.append("SLS_FINISH")
     return "\n".join(out) + "\n"
+
+
+def cooldown(p) -> list[str]:
+    """Step every heated target down 1 C at a time, at `cool_rate` C a minute, to `open_temp`.
+
+    A lower target only stops a heater pushing; it can't cool faster than the powder does on its own.
+    So this caps the cooling speed, which is what keeps parts from warping. Plain lines, not one
+    macro, so the job can still be paused or cancelled at any point.
+    """
+    targets = {"PISTON": p.piston_temp, "WALLS": p.wall_temp, "LAMPS": p.lamp_temp}
+    top = max(targets.values())
+    if p.cool_rate <= 0 or top <= p.open_temp:
+        return []
+    out = [f"; cooldown: {p.cool_rate:g} C a minute down to {p.open_temp:g} C"]
+    for k in range(1, math.ceil(top - p.open_temp - 1e-9) + 1):
+        now = {g: (max(t - k, p.open_temp) if t > p.open_temp else t) for g, t in targets.items()}
+        out.append("SLS_COOL " + " ".join(f"{g}={round(t, 1):g}" for g, t in now.items()))
+        out += _wait(60 * min(1.0, top - p.open_temp - (k - 1)) / p.cool_rate)
+    return out
+
+
+def _wait(seconds: float) -> list[str]:
+    """G4 waits of at most SOAK_SLICE seconds each, so a long wait can still be cancelled."""
+    ms = round(seconds * 1000)
+    whole, rest = divmod(ms, SOAK_SLICE * 1000)
+    return [f"G4 P{SOAK_SLICE * 1000}"] * whole + ([f"G4 P{rest}"] if rest else [])
 
 
 def printer_cfg(machine: MachineProfile) -> str:
@@ -243,6 +272,7 @@ def _macros(machine: MachineProfile) -> str:
         f"  SET_HEATER_TEMPERATURE HEATER={h.name} TARGET={{params.{h.group.upper()}|default(0)|float}}\n"
         for h in heated
     )
+    cool_sets = sets or '  RESPOND MSG="No heaters to step down"\n'
     waits = "".join(
         f"  {{% if params.{h.group.upper()}|default(0)|float > 0 %}}\n"
         f'  TEMPERATURE_WAIT SENSOR="heater_generic {h.name}" MINIMUM={{params.{h.group.upper()}|float - 2}}\n'
@@ -339,11 +369,15 @@ gcode:
   G1 Y0 F{r.return_speed * 60:g}
   M400
 
+[gcode_macro SLS_COOL]
+description: Laser off for good, and set lower heat targets for PISTON, WALLS and LAMPS in C, without waiting
+gcode:
+{drop}{cool_sets}
 [gcode_macro SLS_FINISH]
-description: Heaters off. Let the powder cool below 50 C before digging out
+description: Heaters off. Let the powder cool below {p.open_temp:g} C before digging out
 gcode:
 {drop}  TURN_OFF_HEATERS
-  RESPOND MSG="Done. Leave everything shut until the powder is below 50 C"
+  RESPOND MSG="Done. Leave everything shut until the powder is below {p.open_temp:g} C"
 
 [gcode_macro UNLOAD_BUILD]
 description: Sink the powder 14 mm and switch that bin off, ready to lever down

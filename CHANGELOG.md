@@ -1,7 +1,17 @@
 # Changelog
 
-## Unreleased
+## 0.5.0b1 (2026-12-31)
 
+First Tenth Slicer beta. The Mac release also comes as a .dmg.
+
+- Print jobs now cool down slowly: after the last layer every heater steps down
+  1 °C at a time, at 0.5 °C a minute, to 50 °C (`process.cool_rate`, `open_temp`).
+- A 3 s wait after spreading each layer with parts, so the fresh powder warms
+  before the laser starts (`process.spread_wait`).
+- 30 powder-only layers under the parts and 20 over them, up from 10 and 5.
+  One feed bin then holds 89 mm of parts at 0.1 mm layers.
+- Fixed: the macOS release build looked for XeroForm.app, but the app is now
+  Tenth Slicer.app.
 - **Fixed: parts printed one layer short.** Layers are now cut through their
   middle, so a 10 mm part gets 100 layers of 0.1 mm, not 99.
 - *Calibration* settings: a laser spot offset, and a separate shrink fix for X,

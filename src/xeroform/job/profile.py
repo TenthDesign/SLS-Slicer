@@ -74,12 +74,15 @@ class Process:
     build_level: float = 113.0  # build piston level with the deck, mm above its sensor
     feed_start: float = 1.0  # feed piston when its bin is filled, mm above its sensor
     slack: float = 0.5  # overshoot before layer 1, so the nut is already pushed the right way
-    base_layers: int = 10  # powder only, under the parts
-    cover_layers: int = 5  # powder only, over the parts
+    base_layers: int = 30  # powder only, under the parts: a warm mattress
+    cover_layers: int = 20  # powder only, over the parts: a warm blanket
     piston_temp: float = 0.0  # C; 0 = no heat
     wall_temp: float = 0.0
     lamp_temp: float = 0.0
     soak_minutes: float = 0.0
+    spread_wait: float = 3.0  # s after spreading a layer the laser will scan, so the fresh powder warms first
+    cool_rate: float = 0.5  # C a minute the heaters step down after the last layer; 0 = straight off
+    open_temp: float = 50.0  # C; the cooldown ends here, and the powder stays shut in until below it
 
 
 @dataclass
@@ -161,7 +164,18 @@ class MachineProfile:
                 raise JobError(f"laser.{name} must be above 0.")
         if not _positive(p.feed_ratio):
             raise JobError("process.feed_ratio must be above 0.")
-        for name in ("slack", "base_layers", "cover_layers", "piston_temp", "wall_temp", "lamp_temp", "soak_minutes"):
+        for name in (
+            "slack",
+            "base_layers",
+            "cover_layers",
+            "piston_temp",
+            "wall_temp",
+            "lamp_temp",
+            "soak_minutes",
+            "spread_wait",
+            "cool_rate",
+            "open_temp",
+        ):
             if not getattr(p, name) >= 0:
                 raise JobError(f"process.{name} can't be below 0.")
         if not 0 < p.build_level <= self.build.travel - p.slack:
@@ -169,6 +183,8 @@ class MachineProfile:
                 f"process.build_level must be between 0 and {self.build.travel - p.slack:g} mm: "
                 "the piston first goes above it to take up the slack."
             )
+        if 0 < p.cool_rate < 0.1:
+            raise JobError("process.cool_rate must be 0 (heaters straight off) or at least 0.1 C a minute.")
         if not p.slack <= p.feed_start < self.feed.travel:
             raise JobError(f"process.feed_start must be from {p.slack:g} to {self.feed.travel:g} mm.")
         outputs, sensors, names = [], [], []

@@ -40,7 +40,7 @@ Changelog = "https://github.com/elishahalperin-ctrl/sls-slicer/blob/main/CHANGEL
 Upstream = "https://github.com/oumarknt31/xeroform-slicer"
 
 [project.optional-dependencies]
-dev = ["pytest>=7.0", "ruff>=0.6"]
+dev = ["pytest>=7.0", "ruff>=0.6", "pyyaml>=6"]  # pyyaml: the workflow files are checked
 gui = ["PySide6-Essentials>=6.5"]
 
 [project.scripts]

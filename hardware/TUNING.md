@@ -182,7 +182,7 @@ In Tenth Slicer's *Calibration* settings, set *Shrink fix* to (1 / scale - 1) x 
 
 ### Stage 10: cooling
 
-Cool in the powder with the heaters ramping down, and dig out below 50 °C (**start**). Warped parts that printed flat mean it cooled too fast.
+Cool in the powder with the heaters ramping down (`process.cool_rate`, 0.5 °C a minute to start), and dig out below 50 °C (**start**, `process.open_temp`). Warped parts that printed flat mean it cooled too fast.
 Tune the slow version first. Forced air (CM-1) is a separate test after this cycle passes.
 
 ### Stage 11: full test print

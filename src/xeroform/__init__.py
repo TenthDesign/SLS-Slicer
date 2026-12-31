@@ -15,7 +15,7 @@ from .laser import LaserSettings, estimate_scan_time
 from .preview import write_preview
 from .simulation import BuildThermalSummary, LayerThermalMap, ThermalParams, simulate_layer, summarize_build_thermal
 
-__version__ = "0.4.0"
+__version__ = "0.5.0b1"
 __all__ = [
     "SliceConfig",
     "slice_file",

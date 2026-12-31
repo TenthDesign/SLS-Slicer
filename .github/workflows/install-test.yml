@@ -57,9 +57,9 @@ jobs:
           XEROFORM_DEST: ${{ runner.temp }}/Applications
         run: |
           sh install/install-mac.sh
-          "$XEROFORM_DEST/XeroForm.app/Contents/MacOS/XeroForm" --smoke-test
+          "$XEROFORM_DEST/Tenth Slicer.app/Contents/MacOS/XeroForm" --smoke-test
           sh install/install-mac.sh   # running it again updates in place
-          "$XEROFORM_DEST/XeroForm.app/Contents/MacOS/XeroForm" --smoke-test
+          "$XEROFORM_DEST/Tenth Slicer.app/Contents/MacOS/XeroForm" --smoke-test
       - name: Install and check (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
