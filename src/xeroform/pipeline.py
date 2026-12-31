@@ -71,8 +71,9 @@ def slice_job(
     # Resolve the exporter first so a bad format fails before the slow slicing.
     exporter = get_exporter(config.export_format, units=config.units)
     mesh, report = prepare_mesh(input_path, config.scale, rotation)
+    mesh = _compensated(mesh, config)  # the printed size is what has to fit
     check_fits(mesh, config.build_volume)
-    part = Part.from_mesh(_compensated(mesh, config))
+    part = Part.from_mesh(mesh)
     part.report = report  # sizes as designed, with what loading found
     layers = _slice(part, config, progress)
     if output_path is not None:
@@ -123,13 +124,17 @@ def slice_build(
     jobs = [k for k in range(len(specs)) for _ in range(copies)]  # index into specs, once per copy
     if spots is not None and len(spots) != len(jobs):
         raise ValueError("spots needs one entry per part to print")
-    meshes = [loaded[specs[k]][0] for k in jobs]
+    # each part is grown about its own middle before packing, so the gaps between parts and walls stay as set
+    sized = {spec: _compensated(mesh, config) for spec, (mesh, _) in loaded.items()}
+    meshes = [sized[specs[k]] for k in jobs]
     names = [part_name(input_paths[k], specs[k][2]) for k in jobs]
     pinned = {j: spot for j, spot in enumerate(spots or []) if spot is not None}
     placements = plan(meshes, config.build_volume, config.part_spacing, config.allow_rotation, names, pinned)
     warnings = []
     if pinned:
         found = problems(meshes, placements, config.build_volume, config.part_spacing, names)
+        if outside := [p.message for p in found if p.outside]:
+            raise MeshError(" ".join(outside) + " Move it back onto the plate.")
         warnings = [p.message for p in found]
 
     groups: dict[tuple, list[Placement]] = {}  # parts sliced together: the same settings
@@ -137,17 +142,17 @@ def slice_build(
         groups.setdefault(tuple(sorted(own[jobs[p.item]].items())), []).append(p)
     merged = place(meshes, placements)
     if len(groups) == 1:
-        part = Part.from_mesh(_compensated(merged, config))
+        part = Part.from_mesh(merged)
         (key,) = groups
         layers = _slice(part, config.for_part(dict(key)), progress)
     else:
         layers = _slice_groups(meshes, groups, config, progress)
 
     X, Y, _ = config.build_volume
-    height = float(merged.bounds[1][2])
-    density = sum(m.volume for m in meshes) / (X * Y * height)
+    height = float(merged.bounds[1][2]) / config.shrink_factors[2]  # as designed
+    density = sum(loaded[specs[k]][0].volume for k in jobs) / (X * Y * height)
     build = BuildReport(placements=placements, height=height, density=density, warnings=warnings)
-    printed = _compensated(merged, config).bounds
+    printed = merged.bounds
     bounding_box = tuple(float(v) for v in printed.reshape(-1))
     if output_path is not None:
         exporter.write(layers, output_path, bounding_box)
@@ -167,7 +172,7 @@ def part_name(path: str, body: int | None = None) -> str:
 
 def _compensated(mesh, config: SliceConfig):
     """A copy of `mesh` at the size to print, so it shrinks to the size designed.
-    Scaled about the middle of the plate and its floor."""
+    Scaled about the middle of the plate and its floor, so call it while the mesh is still centred there."""
     if config.shrink_factors == (1, 1, 1):
         return mesh
     bigger = mesh.copy()
@@ -183,10 +188,7 @@ def _own(config: SliceConfig, settings: dict | None) -> dict:
 
 def _slice_groups(meshes, groups: dict[tuple, list[Placement]], config: SliceConfig, progress) -> list[Layer]:
     """Slice each group of parts with its own settings and merge the layers by height."""
-    parts = [
-        (Part.from_mesh(_compensated(place(meshes, ps), config)), config.for_part(dict(key)))
-        for key, ps in groups.items()
-    ]
+    parts = [(Part.from_mesh(place(meshes, ps)), config.for_part(dict(key))) for key, ps in groups.items()]
     totals = [max(1, round(part.z_max / config.layer_thickness)) for part, _ in parts]
     by_index: dict[int, Layer] = {}
     done = 0

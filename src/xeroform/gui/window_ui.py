@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import theme
-from .constants import APP_NAME
+from .constants import DISPLAY_NAME
 from .model_view import ModelView
 from .orientation import OrientationPanel
 from .panels import PartsPanel, SettingsPanel
@@ -48,10 +48,10 @@ class WindowLayoutMixin:
         row.setContentsMargins(20, 12, 16, 4)
         row.setSpacing(6)
         self.logo = QLabel()
-        self.logo.setAccessibleName(f"{APP_NAME} logo")
+        self.logo.setAccessibleName(f"{DISPLAY_NAME} logo")
         row.addWidget(self.logo)
         row.addSpacing(4)
-        wordmark = QLabel(f"{APP_NAME} Slicer")
+        wordmark = QLabel(DISPLAY_NAME)
         wordmark.setObjectName("wordmark")
         row.addWidget(wordmark)
         row.addSpacing(16)
@@ -321,7 +321,7 @@ class WindowLayoutMixin:
             ("parts", "Parts"),
             ("density", "Packing"),
             ("energy", "Energy density"),
-            ("peak_temp", "Peak est. temp"),
+            ("peak_temp", "Peak energy"),
         ]:
             tile = StatTile(label)
             self.tiles[key] = tile
@@ -380,7 +380,7 @@ class WindowLayoutMixin:
         self.act_preview = action("Export &Preview (.html)…", self.export_preview)
         self.act_quit = action("&Quit", self.close, QKeySequence.Quit)
         self.act_fit = action("&Fit View", self._fit_views, QKeySequence("Ctrl+0"))
-        self.act_about = action(f"&About {APP_NAME}", self.about)
+        self.act_about = action(f"&About {DISPLAY_NAME}", self.about)
         self.act_log = action("Show &Log File", self.show_log)
         self.act_check_updates = action("Check for &Updates…", lambda: self.check_for_updates(by_hand=True))
         self.act_auto_updates = action("Check for Updates &Automatically", self._auto_updates_toggled)

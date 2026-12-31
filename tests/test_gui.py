@@ -68,7 +68,7 @@ def sliced(window, models, copies=(1, 1)):
 
 def test_defaults(window):
     assert window.settings.config() == gui_defaults()
-    assert window.windowTitle() == "Untitled[*] — Tenth" and not window.isWindowModified()
+    assert window.windowTitle() == "Untitled[*] — Tenth Slicer" and not window.isWindowModified()
     assert window.dirty_dot.isHidden()
     assert not window.act_export.isEnabled()
 
@@ -183,7 +183,7 @@ def test_project_save_and_open(window, models, tmp_path, monkeypatch):
     monkeypatch.setattr(QtWidgets.QFileDialog, "getSaveFileName", lambda *a: (path[: -len(".xeroform")], ""))
     assert window.save_project()  # adds the extension
     assert os.path.exists(path) and not window.isWindowModified()
-    assert window.windowTitle() == "job[*] — Tenth" and window.title_label.text() == "job"
+    assert window.windowTitle() == "job[*] — Tenth Slicer" and window.title_label.text() == "job"
 
     window.new_project()
     assert window.parts.table.rowCount() == 0 and window.settings.config() == gui_defaults()
@@ -875,3 +875,18 @@ def test_export_print_job_says_why_not(window, models, tmp_path):
     config = replace(window.result_config, layer_thickness=0.125)
     dialog = ExportJobDialog(window.result.layers, config, "x", str(tmp_path), window.store, window)
     assert "motor steps" in dialog.summary.text() and not dialog.export_button.isEnabled()
+
+
+def test_settings_the_window_has_no_field_for_survive(window):
+    from xeroform.config import SliceConfig
+
+    cfg = SliceConfig(
+        units=0.001, num_inner_contours=2, num_outer_contours=0, layer_thickness=0.0125, beam_offset=0.0625
+    )
+    window.settings.set_config(cfg)
+    assert window.settings.config() == cfg
+
+
+def test_user_visible_names_say_tenth_slicer(window):
+    assert window.windowTitle().endswith("Tenth Slicer")
+    assert window.act_about.text().replace("&", "") == "About Tenth Slicer"

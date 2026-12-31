@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased
+
+- The heat estimate gives energy against what melts one layer (about 5.8x at the
+  starting settings), not a temperature. The old peak of ~820 °C came from
+  putting a whole layer's energy into one sheet of loose powder with no latent
+  heat, plus a coarse grid. The overlay is no longer drawn upside down.
+- Shrink fix grows each part about its own middle, so parts keep their place
+  and their gap to the walls, and the grown size is what has to fit.
+- A part placed by hand partly outside the chamber stops the slice.
+- Klipper: a pause left from an earlier job is cleared at the start; unloading
+  is refused while a job is paused for a scan; a bin let down stops the job
+  first; laser_done has a pull-down; RESUME moves the beds slowly; a profile
+  with no heater sensors still gives a printer.cfg Klipper starts with.
+- Profiles refuse heater limits above 250 °C or not a number, odd heater names,
+  odd laser delays, and switching the laser on without the handshake. Scan
+  times count the laser controller's delays.
+- The window says Tenth Slicer, and settings it has no field for (units,
+  contour counts) are kept when a project is saved.
+
 ## 0.5.0b1 (2026-12-31)
 
 First Tenth Slicer beta. The Mac release also comes as a .dmg.

@@ -363,11 +363,9 @@ class LayerView(PlateView):
         tmap = self.thermal_map(self.index)
         if tmap is None or tmap.total_energy_j <= 0:
             return
-        temp = tmap.bed_temp_c + tmap.temp_rise_c
-        span = max(float(temp.max() - tmap.bed_temp_c), 1e-6)
-        norm = np.clip((temp - tmap.bed_temp_c) / span, 0.0, 1.0)
-        # Flip vertically so row 0 (y0) aligns with bottom in world coordinates.
-        norm = norm[::-1]
+        ratio = tmap.energy_ratio
+        norm = np.clip(ratio / max(float(ratio.max()), 1e-6), 0.0, 1.0)
+        # no flip: the painter is already y-up, so row 0 (y0) lands at the bottom
         rgba = _thermal_rgba(norm)
         ny, nx = rgba.shape[:2]
         img = QImage(rgba.data, nx, ny, nx * 4, QImage.Format_RGBA8888)

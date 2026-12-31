@@ -53,7 +53,7 @@ def summary_lines(
     if thermal.total_energy_j > 0:
         lines.append(
             f"Thermal estimate (qualitative, not hardware-validated): "
-            f"{thermal.total_energy_j:.1f} J total, peak ~{thermal.peak_temp_c:.0f} °C "
+            f"{thermal.total_energy_j:.1f} J total, up to ~{thermal.peak_ratio:.1f}x the energy that melts a layer "
             f"at layer {thermal.hottest_layer_index + 1} (z {thermal.hottest_layer_z:.3f} mm)"
         )
         lines += [f"  thermal note: {w}" for w in thermal.warnings]
