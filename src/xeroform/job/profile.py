@@ -14,6 +14,8 @@ from .boards import BOARDS
 FORMAT = "tenth-machine"
 VERSION = 1
 HEATER_GROUPS = ("piston", "walls", "lamps")
+MAX_HEATER_TEMP = 250.0  # C; Klipper shuts everything down above a heater's max_temp, so it must stay a real limit
+RESERVED_NAMES = ("laser_start", "laser_done", "laser_timeout", "chamber", "electronics")
 HEATER_BINS = ("build", "feed")
 SENSOR_TYPES = (
     "Generic 3950",
@@ -157,8 +159,17 @@ class MachineProfile:
         for name in ("mm_per_turn", "steps", "microsteps", "travel", "current", "sweep_speed", "return_speed", "accel"):
             if not _positive(getattr(r, name)):
                 raise JobError(f"recoater.{name} must be above 0.")
-        if r.motors not in (1, 2) or len(r.invert) < r.motors:
+        if (
+            r.motors not in (1, 2)
+            or not isinstance(r.invert, list)
+            or len(r.invert) < r.motors
+            or not all(isinstance(x, bool) for x in r.invert)
+        ):
             raise JobError("recoater.motors must be 1 or 2, with one invert value each.")
+        for name in ("laser_on_delay", "laser_off_delay", "jump_delay", "corner_delay"):
+            v = getattr(self.laser, name)
+            if not (isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= 100_000):
+                raise JobError(f"laser.{name} must be a whole number of microseconds from 0 to 100000.")
         for name in ("max_power", "max_speed", "field"):
             if not _positive(getattr(self.laser, name)):
                 raise JobError(f"laser.{name} must be above 0.")
@@ -176,7 +187,8 @@ class MachineProfile:
             "cool_rate",
             "open_temp",
         ):
-            if not getattr(p, name) >= 0:
+            v = getattr(p, name)
+            if not (_number(v) and v >= 0):
                 raise JobError(f"process.{name} can't be below 0.")
         if not 0 < p.build_level <= self.build.travel - p.slack:
             raise JobError(
@@ -189,8 +201,12 @@ class MachineProfile:
             raise JobError(f"process.feed_start must be from {p.slack:g} to {self.feed.travel:g} mm.")
         outputs, sensors, names = [], [], []
         for h in self.heaters:
-            if not h.name.replace("_", "").isalnum() or not h.name.islower():
+            if not h.name.isascii() or not h.name.replace("_", "").isalnum() or not h.name.islower():
                 raise JobError(f"Heater name {h.name!r}: use small letters, digits and _.")
+            if h.name in RESERVED_NAMES:
+                raise JobError(f"Heater name {h.name!r} is already used by the printer's settings. Pick another.")
+            if not (_positive(h.max_temp) and h.max_temp <= MAX_HEATER_TEMP):
+                raise JobError(f"Heater {h.name}: max_temp must be above 0 and at most {MAX_HEATER_TEMP:g} C.")
             if not isinstance(h.group, str) or h.group not in HEATER_GROUPS:
                 raise JobError(f"Heater {h.name}: unknown group {h.group!r}. Use one of {', '.join(HEATER_GROUPS)}.")
             if h.bin is not None and (not isinstance(h.bin, str) or h.bin not in HEATER_BINS):
@@ -301,12 +317,18 @@ def _read(cls, data: dict, where: str):
                 raise JobError(f"{where}.{k} has a value of the wrong kind.")
             if isinstance(want, (int, float)) and not isinstance(v, (int, float)):
                 raise JobError(f"{where}.{k} must be a number.")
-            if isinstance(want, int) and not isinstance(want, bool) and v != int(v):
-                raise JobError(f"{where}.{k} must be a whole number.")
             if isinstance(v, float) and not math.isfinite(v):
                 raise JobError(f"{where}.{k} must be a normal number.")
+            if isinstance(want, int) and not isinstance(want, bool):
+                if v != int(v):
+                    raise JobError(f"{where}.{k} must be a whole number.")
+                v = int(v)  # 16.0 would reach printer.cfg as "16.0", which Klipper refuses
         values[k] = v
     return cls(**values)
+
+
+def _number(v) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
 
 
 def _positive(v) -> bool:

@@ -39,7 +39,7 @@ from ..tightpack import ANY_WAY_UP, UPRIGHT, pack_tight
 from ..simulation import summarize_build_thermal
 from ..summary import hms, summary_lines
 from . import theme
-from .constants import APP_NAME, FLIPBOOK_FPS, MODEL_FILTER, REPO_URL, THEME_ICONS, THEME_NAMES
+from .constants import APP_NAME, DISPLAY_NAME, FLIPBOOK_FPS, MODEL_FILTER, REPO_URL, THEME_ICONS, THEME_NAMES
 from .history import History
 from .model_view import SceneItem
 from .orientation import outline_edges
@@ -211,7 +211,7 @@ class MainWindow(WindowLayoutMixin, ProjectsMixin, PlaybackMixin, QMainWindow):
     def _refresh(self) -> None:
         """Bring title, banner, empty state and enabled actions in line with the state."""
         name = os.path.splitext(os.path.basename(self.project_path))[0] if self.project_path else "Untitled"
-        self.setWindowTitle(f"{name}[*] — {APP_NAME}")
+        self.setWindowTitle(f"{name}[*] — {DISPLAY_NAME}")
         self.setWindowModified(self.dirty)
         self.title_label.setText(name)
         folder = os.path.basename(os.path.dirname(self.project_path)) if self.project_path else ""
@@ -848,8 +848,8 @@ class MainWindow(WindowLayoutMixin, ProjectsMixin, PlaybackMixin, QMainWindow):
             )
         if thermal.total_energy_j > 0:
             self.tiles["peak_temp"].set(
-                f"~{thermal.peak_temp_c:.0f} °C",
-                f"Qualitative 2D peak estimate at layer {thermal.hottest_layer_index + 1} "
+                f"~{thermal.peak_ratio:.1f}× melt",
+                f"Absorbed energy against what melts one layer, highest at layer {thermal.hottest_layer_index + 1} "
                 f"(z {thermal.hottest_layer_z:.3f} mm), {thermal.total_energy_j:.1f} J total. " + thermal.model_note,
             )
         else:
@@ -871,7 +871,7 @@ class MainWindow(WindowLayoutMixin, ProjectsMixin, PlaybackMixin, QMainWindow):
                 f"{layer.num_hatch_vectors} hatch vectors · {seconds:.1f} s"
             )
             if self.view.show_thermal and (tmap := self.view.thermal_map(i)) is not None:
-                what += f" · est. peak {tmap.peak_temp_c:.0f} °C ({tmap.total_energy_j:.2f} J)"
+                what += f" · est. peak {tmap.peak_ratio:.1f}× melt energy ({tmap.total_energy_j:.2f} J)"
                 self.layer_info.setToolTip("\n".join([tmap.model_note, *tmap.warnings]))
             else:
                 self.layer_info.setToolTip("")
@@ -926,11 +926,11 @@ class MainWindow(WindowLayoutMixin, ProjectsMixin, PlaybackMixin, QMainWindow):
         if self._update_by_hand:
             self.show_update()
         else:
-            self.toast(f"{APP_NAME} {version} is available.", "update")
+            self.toast(f"{DISPLAY_NAME} {version} is available.", "update")
 
     def _up_to_date(self) -> None:
         if self._update_by_hand:
-            QMessageBox.information(self, "No update", f"You have the latest {APP_NAME} ({__version__}).")
+            QMessageBox.information(self, "No update", f"You have the latest {DISPLAY_NAME} ({__version__}).")
 
     def _update_failed(self, message: str) -> None:
         log.info("update check failed: %s", message)
@@ -942,9 +942,9 @@ class MainWindow(WindowLayoutMixin, ProjectsMixin, PlaybackMixin, QMainWindow):
         shell = "PowerShell" if command.startswith("irm") else "Terminal"
         box = QMessageBox(self)
         box.setWindowTitle("Update available")
-        box.setText(f"{APP_NAME} {self.latest_version} is available. You have {__version__}.")
+        box.setText(f"{DISPLAY_NAME} {self.latest_version} is available. You have {__version__}.")
         box.setInformativeText(
-            f"To update, save your work, quit {APP_NAME} and run this in {shell}:\n\n{command}\n\n"
+            f"To update, save your work, quit {DISPLAY_NAME} and run this in {shell}:\n\n{command}\n\n"
             "It is the same command you installed with; your projects and settings stay."
         )
         copy = box.addButton("Copy Command", QMessageBox.AcceptRole)
@@ -962,8 +962,8 @@ class MainWindow(WindowLayoutMixin, ProjectsMixin, PlaybackMixin, QMainWindow):
     def about(self) -> None:
         QMessageBox.about(
             self,
-            f"About {APP_NAME}",
-            f"<h3>{APP_NAME} Slicer {__version__}</h3>"
+            f"About {DISPLAY_NAME}",
+            f"<h3>{DISPLAY_NAME} {__version__}</h3>"
             "<p>The SLS slicer for the Tenth printer, based on XeroForm Slicer by Oumar Kante (MIT): 3D models in, "
             "laser tool-paths out.</p>"
             f"<p>Built on PySLM, trimesh and Qt {qVersion()}.</p>"

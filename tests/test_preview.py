@@ -69,7 +69,7 @@ def test_preview_includes_laser_params_and_time(ring_layers):
         assert pl["params"]["contour"] == [cfg.contour_power, cfg.contour_speed]
         assert pl["params"]["hatch"] == [cfg.hatch_power, cfg.hatch_speed]
         assert pl["thermal"]["total_energy_j"] > 0
-        assert pl["thermal"]["peak_temp_c"] >= 170.0
+        assert pl["thermal"]["peak_ratio"] > 0
     assert data["layers"][0]["thermal"]["nx"] > 0
     assert len(data["layers"][0]["thermal"]["grid"]) == (
         data["layers"][0]["thermal"]["nx"] * data["layers"][0]["thermal"]["ny"]
@@ -89,3 +89,12 @@ def test_cli_writes_preview(tmp_path):
     assert main([str(stl), "-o", str(out), "--layer", "1", "--preview", str(html), "--preview-every", "2"]) == 0
     data = _embedded(html.read_text(encoding="utf-8"))
     assert data["total_layers"] == 10 and len(data["layers"]) == 5
+
+
+def test_a_file_name_cannot_pull_the_data_into_the_title(ring_layers, tmp_path):
+    from xeroform.preview import write_preview
+
+    path = tmp_path / "p.html"
+    write_preview(ring_layers, str(path), title="my__DATA__part")
+    text = path.read_text(encoding="utf-8")
+    assert "<title>my__DATA__part</title>" in text and text.count('"layers"') == 1

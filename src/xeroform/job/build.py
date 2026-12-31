@@ -64,6 +64,10 @@ def make_job(
 ) -> PrintJob:
     """Turn sliced layers into a job for `machine`, or raise JobError if it can't print them."""
     machine.validate()
+    if laser_on and not machine.laser.handshake:
+        raise JobError(
+            "The laser can only be switched on when Klipper waits for the laser controller (laser.handshake)."
+        )
     t, p = config.layer_thickness, machine.process
     build_steps, feed_steps = machine.layer_steps(t)
     if not layers:
@@ -94,7 +98,7 @@ def make_job(
         scan = None
         if layer is not None and (runs := _runs(layer, config, machine)):
             number += 1
-            scan = Scan(number, layer.z, runs, _seconds(runs))
+            scan = Scan(number, layer.z, runs, _seconds(runs, machine.laser))
         recoats.append(Recoat(n, n * down, n * up, scan))
     digest = hashlib.sha256()
     for r in recoats:
@@ -132,11 +136,14 @@ def _runs(layer: Layer, config, machine: MachineProfile) -> list[Run]:
     return out
 
 
-def _seconds(runs: list[Run]) -> float:
+def _seconds(runs: list[Run], laser) -> float:
+    """Jumps and marks, plus the controller's waits: one jump, laser on and laser off per run, and a corner per bend."""
     total, at = 0.0, np.zeros(2)
+    per_run = (laser.jump_delay + laser.laser_on_delay + laser.laser_off_delay) / 1e6
     for r in runs:
         total += float(np.hypot(*(r.points[0] - at))) / r.jump
         total += float(np.hypot(*np.diff(r.points, axis=0).T).sum()) / r.speed
+        total += per_run + laser.corner_delay / 1e6 * max(0, len(r.points) - 2)
         at = r.points[-1]
     return total
 

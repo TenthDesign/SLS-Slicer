@@ -530,6 +530,7 @@ def plan(
 class Problem:
     message: str
     parts: tuple[int, ...]  # indices of the parts involved
+    outside: bool = False  # part of it is outside the chamber: it can't be printed at all
 
 
 def problems(
@@ -553,12 +554,18 @@ def problems(
     parts = [_turned(meshes[p.item], p.turn).apply_translation(p.position) for p in placements]
     found = []
     room = np.array([X / 2 - spacing, Y / 2 - spacing]) + 1e-6
+    wall = np.array([X / 2, Y / 2]) + 1e-6
     for i, (name, m) in enumerate(zip(names, parts)):
         (x0, y0, z0), (x1, y1, z1) = m.bounds
-        if (np.abs([x0, x1, y0, y1]) > np.repeat(room, 2)).any():
+        reach = np.abs([x0, x1, y0, y1])
+        if (reach > np.repeat(wall, 2)).any():
+            found.append(Problem(f"{name} is partly outside the chamber.", (i,), outside=True))
+        elif (reach > np.repeat(room, 2)).any():
             found.append(Problem(f"{name} is closer than {spacing:g} mm to the chamber wall.", (i,)))
         if z0 < -1e-6 or z1 > Z + 1e-6:
-            found.append(Problem(f"{name} sticks out of the build volume ({z0:.1f} to {z1:.1f} mm high).", (i,)))
+            found.append(
+                Problem(f"{name} sticks out of the build volume ({z0:.1f} to {z1:.1f} mm high).", (i,), outside=True)
+            )
     clouds: dict[int, tuple[np.ndarray, cKDTree]] = {}
 
     def cloud(i):

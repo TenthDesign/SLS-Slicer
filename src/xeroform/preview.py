@@ -65,8 +65,8 @@ def preview_data(
             thermal = tmap.to_dict()
             if tmap.total_energy_j > 0:
                 ny, nx = tmap.shape
-                peak = max(float(tmap.temp_rise_c.max()), 1e-6)
-                norm = np.clip(np.round(255.0 * tmap.temp_rise_c / peak), 0, 255).astype(np.uint8)
+                peak = max(float(tmap.energy_ratio.max()), 1e-6)
+                norm = np.clip(np.round(255.0 * tmap.energy_ratio / peak), 0, 255).astype(np.uint8)
                 thermal["bounds"] = [round(v, 3) for v in tmap.bounds]
                 thermal["nx"] = nx
                 thermal["ny"] = ny
@@ -126,7 +126,8 @@ def write_preview(
         ),
         separators=(",", ":"),
     )
-    page = _TEMPLATE.replace("__TITLE__", html.escape(title)).replace("__DATA__", data.replace("</", "<\\/"))
+    # data first: a title (from a file name) holding "__DATA__" would otherwise pull the data into it
+    page = _TEMPLATE.replace("__DATA__", data.replace("</", "<\\/")).replace("__TITLE__", html.escape(title))
     with open(path, "w", encoding="utf-8", newline="\n") as f:
         f.write(page)
 
@@ -348,7 +349,7 @@ _TEMPLATE = r"""<!doctype html>
       ["Travel", `${L.stats.jump_mm.toFixed(0)} mm`],
       ["Layer time", fmtTime(L.stats.time_s)],
       ["Total time", fmtTime(D.total_time_s)],
-      ["Peak est. temp", L.thermal && L.thermal.total_energy_j > 0 ? `${L.thermal.peak_temp_c.toFixed(0)} °C` : null],
+      ["Peak energy", L.thermal && L.thermal.total_energy_j > 0 ? `~${L.thermal.peak_ratio.toFixed(1)}× melt` : null],
       ["Layer energy", L.thermal && L.thermal.total_energy_j > 0 ? `${L.thermal.total_energy_j.toFixed(2)} J` : null],
       ["Outline laser", fmtParams(L.params.contour)],
       ["Fill laser", fmtParams(L.params.hatch)],

@@ -94,7 +94,7 @@ In **Export print job**, *Save as…* writes the profile as a small text file. E
 | `process.open_temp` | °C where the cooldown ends. Leave the bins shut until the powder is below it, 50 |
 | `heaters` | which output and which sensor. `sensor: null` holds the output off |
 | `laser.writer` | `tenth` or `gcode` |
-| `laser.handshake` | `false` = no laser controller connected, motors and powder only |
+| `laser.handshake` | `false` = no laser controller connected, motors and powder only. The laser can't be switched on then |
 | `laser.flip_x`, `flip_y`, `swap_xy` | if the burned test pattern comes out mirrored or turned |
 
 - **Layer height must be a whole number of full motor steps**, or the export refuses it. With a 2 mm screw that is any multiple of 0.01 mm.

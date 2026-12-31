@@ -13,13 +13,19 @@ Physics model (first-order linearised conduction / Gaussian line-source):
 
     A simple 2D isotropic thermal-diffusion kernel with effective diffusivity
     alpha [mm^2/s] and layer cool time dt [s] approximates how heat spreads
-    in-plane across the layer duration to produce a relative temperature rise:
-        dT(x, y) ≈ eta * F_diffused(x, y) / (rho * c_p * layer_thickness)
-    where eta is effective optical absorptivity (default 0.65 for dark PA12 at
-    450 nm — placeholder estimate), rho is powder bulk density, and c_p is
-    specific heat capacity. Latent heat of fusion, melt-pool Marangoni flow,
-    powder-to-solid conductivity jump, radiation, convection, and inter-layer
-    reheat/preheat gradients are NOT modelled.
+    in-plane across the layer duration. The result is an energy ratio, not a
+    temperature:
+        ratio(x, y) = eta * F_diffused(x, y) / E_melt
+        E_melt = rho * layer_thickness * (c_p * (T_melt - T_bed) + L_f)
+    E_melt is the energy that takes one loose layer from the bed temperature
+    through melting. A ratio of 1 just melts one layer; 5 is enough to melt
+    about five layers deep. eta is effective optical absorptivity (default 0.65
+    for dark PA12 at 450 nm, a placeholder), rho is powder bulk density, c_p is
+    specific heat and L_f latent heat of fusion. A temperature is not given:
+    without vertical conduction, flow and phase change a 2D model can't give a
+    believable one. Melt-pool flow, radiation, convection and heat carried down
+    into earlier layers are NOT modelled. The bands (below 1, above
+    `over_ratio`) are placeholders to calibrate on printed coupons.
 """
 
 from __future__ import annotations
@@ -47,8 +53,9 @@ class ThermalParams:
     diffusivity: float = 0.12  # mm^2/s  (loose PA12 ~ 0.1 W/mK / (rho * c_p))
     beam_sigma_mm: float = 0.12  # mm, Gaussian 1-sigma (~0.28 mm FWHM / ~0.3 mm spot)
     bed_temp_c: float = 170.0  # °C nominal bed surface setpoint (placeholder)
-    melt_temp_c: float = 178.0  # °C nominal PA12 onset (illustrative marker)
-    degrade_temp_c: float = 280.0  # °C illustrative overheat marker
+    melt_temp_c: float = 185.0  # °C PA12 melt peak (placeholder)
+    latent_heat: float = 100.0  # J/g, PA12 heat of fusion is about 95-110 (placeholder)
+    over_ratio: float = 5.0  # energy ratio above which overheating is flagged (calibrate on coupons)
     grid_max_cells: int = 160  # max cells along the longer XY axis
     margin_mm: float = 1.5  # border added around layer content when no plate is given
 
@@ -67,34 +74,40 @@ class ThermalParams:
             raise ValueError(f"grid_max_cells must be >= 8, got {self.grid_max_cells!r}")
         if not self.margin_mm >= 0:
             raise ValueError(f"margin_mm must be >= 0, got {self.margin_mm!r}")
+        if not self.latent_heat >= 0 or not self.over_ratio > 1:
+            raise ValueError("latent_heat must be >= 0 and over_ratio > 1")
+
+    def melt_energy(self, layer_thickness: float) -> float:
+        """J/mm^2 to take one loose layer from the bed temperature through melting."""
+        rise = max(self.melt_temp_c - self.bed_temp_c, 0.0)
+        return self.bulk_density * layer_thickness * (self.specific_heat * rise + self.latent_heat)
 
 
 @dataclass
 class LayerThermalMap:
-    """2D energy-deposition and diffused peak-rise estimate for one layer."""
+    """2D energy-deposition estimate for one layer, as a ratio to the energy that melts one layer."""
 
     z: float
     bounds: tuple[float, float, float, float]  # (x0, y0, x1, y1) mm
     cell_mm: float
     fluence_j_mm2: np.ndarray  # (ny, nx) raw absorbed+deposited fluence [J/mm^2]
-    temp_rise_c: np.ndarray  # (ny, nx) diffused temperature rise [°C] above bed_temp_c
-    bed_temp_c: float
+    energy_ratio: np.ndarray  # (ny, nx) absorbed energy / energy to melt one layer
     peak_fluence_j_mm2: float
     mean_active_fluence_j_mm2: float
-    peak_temp_c: float
+    peak_ratio: float  # 99th percentile over the scanned area, so one grid cell can't set it
     scan_time_s: float
     total_energy_j: float
     contour_energy_j: float
     hatch_energy_j: float
     jump_mm: float
-    hot_fraction: float  # fraction of active cells >= degrade_temp_c
-    fused_fraction: float  # fraction of active cells >= melt_temp_c
+    hot_fraction: float  # fraction of active cells >= over_ratio
+    fused_fraction: float  # fraction of active cells >= 1 (enough energy to melt one layer)
     warnings: list[str]
-    model_note: str = "Estimate only (no latent heat, flow, or hardware validation)."
+    model_note: str = "Estimate only: energy against what melts one layer, not a temperature. No hardware validation."
 
     @property
     def shape(self) -> tuple[int, int]:
-        return self.temp_rise_c.shape
+        return self.energy_ratio.shape
 
     def to_dict(self) -> dict:
         """Compact JSON-safe summary (without the dense grid)."""
@@ -103,7 +116,7 @@ class LayerThermalMap:
             "cell_mm": round(float(self.cell_mm), 4),
             "peak_fluence_j_mm2": round(float(self.peak_fluence_j_mm2), 5),
             "mean_active_fluence_j_mm2": round(float(self.mean_active_fluence_j_mm2), 5),
-            "peak_temp_c": round(float(self.peak_temp_c), 2),
+            "peak_ratio": round(float(self.peak_ratio), 3),
             "scan_time_s": round(float(self.scan_time_s), 4),
             "total_energy_j": round(float(self.total_energy_j), 4),
             "contour_energy_j": round(float(self.contour_energy_j), 4),
@@ -124,16 +137,16 @@ class BuildThermalSummary:
     total_energy_j: float
     total_scan_time_s: float
     peak_fluence_j_mm2: float
-    peak_temp_c: float
+    peak_ratio: float
     hottest_layer_index: int
     hottest_layer_z: float
     mean_fused_fraction: float
     max_hot_fraction: float
-    per_layer_peak_temp_c: list[float]
+    per_layer_peak_ratio: list[float]
     per_layer_energy_j: list[float]
     per_layer_peak_fluence_j_mm2: list[float]
     warnings: list[str]
-    model_note: str = "Estimate only (2D per-layer conduction; not validated on hardware)."
+    model_note: str = "Estimate only: energy against what melts one layer (2D, not validated on hardware)."
 
 
 def _iter_vectors(layer: Layer):
@@ -226,7 +239,8 @@ def simulate_layer(
         else:
             hatch_e += seg_energy
         # Sample densely along each segment so no pixel is skipped.
-        steps = max(1, int(math.ceil(length / (cell_mm * 0.5))))
+        # Many samples per cell, so a cell's share doesn't depend on where the samples happen to land.
+        steps = max(1, int(math.ceil(length / (cell_mm * 0.1))))
         t = (np.arange(steps, dtype=np.float64) + 0.5) / steps
         xs = ax + (bx - ax) * t
         ys = ay + (by - ay) * t
@@ -236,7 +250,7 @@ def simulate_layer(
 
     raw_fluence = energy_grid / cell_area
     # Smear by the laser spot Gaussian first to approximate deposited areal fluence.
-    spot_sigma_px = p.beam_sigma_mm / cell_mm
+    spot_sigma_px = max(p.beam_sigma_mm / cell_mm, 0.5)
     fluence = (
         gaussian_filter(raw_fluence, sigma=spot_sigma_px, mode="constant", cval=0.0)
         if raw_fluence.any()
@@ -261,33 +275,30 @@ def simulate_layer(
         else raw_fluence
     )
 
-    vol_heat_cap = p.bulk_density * p.specific_heat * layer_thickness  # J / (mm^2 · K)
-    temp_rise = (p.absorptivity * diffused_fluence) / vol_heat_cap
-    temp_abs = p.bed_temp_c + temp_rise
+    ratio = (p.absorptivity * diffused_fluence) / p.melt_energy(layer_thickness)
 
     peak_fluence = float(fluence.max()) if fluence.size else 0.0
     active_mask = fluence > max(peak_fluence * 0.1, 1e-6)
     mean_active_fluence = float(fluence[active_mask].mean()) if active_mask.any() else 0.0
-    peak_temp = float(temp_abs.max()) if temp_abs.size else p.bed_temp_c
 
     active_count = int(active_mask.sum())
     if active_count:
-        fused_fraction = float((temp_abs[active_mask] >= p.melt_temp_c).mean())
-        hot_fraction = float((temp_abs[active_mask] >= p.degrade_temp_c).mean())
+        peak_ratio = float(np.percentile(ratio[active_mask], 99))
+        fused_fraction = float((ratio[active_mask] >= 1.0).mean())
+        hot_fraction = float((ratio[active_mask] >= p.over_ratio).mean())
     else:
-        fused_fraction = 0.0
-        hot_fraction = 0.0
+        peak_ratio = fused_fraction = hot_fraction = 0.0
 
     warnings: list[str] = []
     if total_energy > 0 and fused_fraction < 0.5:
         warnings.append(
-            f"Estimated peak rise reaches melt marker on only {fused_fraction:.0%} of active area "
+            f"Only {fused_fraction:.0%} of the scanned area gets enough energy to melt one layer "
             "(check laser power/speed or powder settings)."
         )
     if hot_fraction > 0.05:
         warnings.append(
-            f"Estimated temperature exceeds illustrative {p.degrade_temp_c:.0f} °C marker on {hot_fraction:.0%} "
-            "of active area (potential overheating / curled edges)."
+            f"{hot_fraction:.0%} of the scanned area gets over {p.over_ratio:g}x the energy that melts one layer "
+            "(overheating risk)."
         )
     if total_energy > 0 and mean_active_fluence > 0 and peak_fluence > 3.5 * mean_active_fluence:
         warnings.append(
@@ -300,11 +311,10 @@ def simulate_layer(
         bounds=(x0, y0, x1, y1),
         cell_mm=float(cell_mm),
         fluence_j_mm2=fluence,
-        temp_rise_c=temp_rise,
-        bed_temp_c=float(p.bed_temp_c),
+        energy_ratio=ratio,
         peak_fluence_j_mm2=peak_fluence,
         mean_active_fluence_j_mm2=mean_active_fluence,
-        peak_temp_c=peak_temp,
+        peak_ratio=peak_ratio,
         scan_time_s=float(scan_time),
         total_energy_j=float(total_energy),
         contour_energy_j=float(contour_e),
@@ -332,12 +342,12 @@ def summarize_build_thermal(
             total_energy_j=0.0,
             total_scan_time_s=0.0,
             peak_fluence_j_mm2=0.0,
-            peak_temp_c=float(p.bed_temp_c),
+            peak_ratio=0.0,
             hottest_layer_index=0,
             hottest_layer_z=0.0,
             mean_fused_fraction=0.0,
             max_hot_fraction=0.0,
-            per_layer_peak_temp_c=[],
+            per_layer_peak_ratio=[],
             per_layer_energy_j=[],
             per_layer_peak_fluence_j_mm2=[],
             warnings=[],
@@ -347,10 +357,10 @@ def summarize_build_thermal(
         simulate_layer(layer, layer_thickness, jump_speed, params=p, plate=plate, grid_max_cells=grid_max_cells)
         for layer in layers
     ]
-    peak_temps = [m.peak_temp_c for m in maps]
+    peaks = [m.peak_ratio for m in maps]
     energies = [m.total_energy_j for m in maps]
     peak_fluences = [m.peak_fluence_j_mm2 for m in maps]
-    hottest_i = int(np.argmax(peak_temps))
+    hottest_i = int(np.argmax(peaks))
     active_maps = [m for m in maps if m.total_energy_j > 0]
     mean_fused = float(np.mean([m.fused_fraction for m in active_maps])) if active_maps else 0.0
     max_hot = max((m.hot_fraction for m in maps), default=0.0)
@@ -358,25 +368,23 @@ def summarize_build_thermal(
     warnings: list[str] = []
     if max_hot > 0.05:
         warnings.append(
-            f"Peak layer ({hottest_i + 1}, z {maps[hottest_i].z:.3f} mm) exceeds illustrative "
-            f"{p.degrade_temp_c:.0f} °C marker on {max_hot:.0%} of active area."
+            f"Up to {max_hot:.0%} of a layer's scanned area gets over {p.over_ratio:g}x the energy "
+            f"that melts one layer (overheating risk)."
         )
     if active_maps and mean_fused < 0.5:
-        warnings.append(
-            f"Average estimated fused coverage is {mean_fused:.0%} across active layers (qualitative estimate only)."
-        )
+        warnings.append(f"On average only {mean_fused:.0%} of the scanned area gets enough energy to melt one layer.")
 
     return BuildThermalSummary(
         layer_count=len(maps),
         total_energy_j=float(sum(energies)),
         total_scan_time_s=float(sum(m.scan_time_s for m in maps)),
         peak_fluence_j_mm2=float(max(peak_fluences)),
-        peak_temp_c=float(peak_temps[hottest_i]),
+        peak_ratio=float(peaks[hottest_i]),
         hottest_layer_index=hottest_i,
         hottest_layer_z=float(maps[hottest_i].z),
         mean_fused_fraction=mean_fused,
         max_hot_fraction=float(max_hot),
-        per_layer_peak_temp_c=peak_temps,
+        per_layer_peak_ratio=peaks,
         per_layer_energy_j=energies,
         per_layer_peak_fluence_j_mm2=peak_fluences,
         warnings=warnings,

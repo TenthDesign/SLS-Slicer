@@ -67,3 +67,19 @@ def test_command_line(cube, tmp_path, capsys):
     out = str(tmp_path / "a.cli")
     assert main([cube, "-o", out, "--layer", "1", "--shrink", "0", "0", "20"]) == 0
     assert "Sliced 12 layers" in capsys.readouterr().out
+
+
+def test_shrink_grows_each_part_about_its_own_middle(cube):
+    """A part near the wall stays where it was put. Growing the whole build about the plate's middle pushed it out."""
+    cfg = _config(build_volume=(95, 95, 115), shrink_x=10, shrink_y=10, shrink_z=10)
+    result = slice_build([cube], None, cfg, spots=[(37.5, 0, 0, 0)])
+    x0, y0, z0, x1, y1, z1 = result.bounding_box
+    assert ((x0 + x1) / 2, (y0 + y1) / 2) == pytest.approx((37.5, 0), abs=1e-6)
+    assert x1 - x0 == pytest.approx(11) and z1 == pytest.approx(11)
+    assert result.build.height == pytest.approx(10)  # as designed
+
+
+def test_hand_placed_part_outside_the_plate_is_refused(cube):
+    cfg = _config(build_volume=(95, 95, 115))
+    with pytest.raises(MeshError, match="outside the chamber"):
+        slice_build([cube], None, cfg, spots=[(70, 0, 0, 0)])

@@ -49,7 +49,7 @@ def smoke_test() -> int:
     from ..job import builtin_profile, make_job, write_job
     from ..pipeline import slice_job
     from ..tightpack import pack_tight
-    from .constants import APP_NAME
+    from .constants import DISPLAY_NAME
     from .window import MainWindow
 
     app = QApplication.instance() or QApplication(sys.argv[:1])
@@ -74,7 +74,7 @@ def smoke_test() -> int:
         tls = QSslSocket.supportsSsl()
         ok = len(layers) == 10 and [p.size[2] < 11 for p in packed] == [True, True] and os.path.getsize(out) > 0 and tls
     backend = QSslSocket.activeBackend() if tls else "none"
-    print(f"{APP_NAME} smoke test: {'ok' if ok else 'FAILED'} ({len(layers)} layers, TLS: {backend})")
+    print(f"{DISPLAY_NAME} smoke test: {'ok' if ok else 'FAILED'} ({len(layers)} layers, TLS: {backend})")
     return 0 if ok else 1
 
 
@@ -83,7 +83,7 @@ def main(argv: list[str] | None = None) -> int:
 
     from .. import __version__
     from ..project import EXTENSION
-    from .constants import APP_NAME
+    from .constants import APP_NAME, DISPLAY_NAME
     from .window import MainWindow
 
     argv = sys.argv if argv is None else argv
@@ -92,7 +92,7 @@ def main(argv: list[str] | None = None) -> int:
     app = QApplication.instance() or QApplication(argv)
     app.setOrganizationName(APP_NAME)
     app.setApplicationName(APP_NAME)
-    app.setApplicationDisplayName(APP_NAME)
+    app.setApplicationDisplayName(DISPLAY_NAME)
     app.setApplicationVersion(__version__)
     from .theme import app_icon
 

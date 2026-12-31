@@ -51,7 +51,7 @@ NUMBER_FIELDS = {
             0.01,
             5,
             0.01,
-            3,
+            4,
             " mm",
             "Height of one powder layer. Thinner layers give finer detail but more layers to print.",
         ),
@@ -131,7 +131,7 @@ NUMBER_FIELDS = {
             0,
             2,
             0.01,
-            3,
+            4,
             " mm",
             "Moves outlines into the part by this much, so parts don't print fat. About half the laser spot. Features thinner than twice this disappear.",
         ),
@@ -547,6 +547,7 @@ class SettingsPanel(QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        self._base = gui_defaults()
         self.spins: dict[str, QDoubleSpinBox] = {}
         self.cards: list[Card] = []
         col = QVBoxLayout(self)
@@ -659,15 +660,22 @@ class SettingsPanel(QWidget):
         known = {f.name for f in fields(SliceConfig)}
         values = {k: s.value() for k, s in self.spins.items() if k in known}
         volume = tuple(s.value() for s in self.volume) if self.use_volume.isChecked() else None
+        # start from the settings last loaded, so ones without a field here (units, contour counts,
+        # export format) survive a save
+        base = {f.name: getattr(self._base, f.name) for f in fields(SliceConfig)}
         return SliceConfig(
-            **values,
-            scan_order=self.scan_order.currentText(),
-            allow_rotation=self.allow_rotation.isChecked(),
-            tip_parts=self.tip_parts.isChecked(),
-            build_volume=volume,
+            **{
+                **base,
+                **values,
+                "scan_order": self.scan_order.currentText(),
+                "allow_rotation": self.allow_rotation.isChecked(),
+                "tip_parts": self.tip_parts.isChecked(),
+                "build_volume": volume,
+            }
         )
 
     def set_config(self, config: SliceConfig) -> None:
+        self._base = config
         self.blockSignals(True)
         try:
             for name, spin in self.spins.items():

@@ -328,3 +328,82 @@ def test_command_line(tmp_path, capsys):
     assert "motor steps" in capsys.readouterr().err
     with pytest.raises(SystemExit):
         main(base)
+
+
+def section(text, name):
+    return text.split(f"[{name}]\n")[1].split("\n[")[0]
+
+
+def test_klipper_stops_the_laser_and_refuses_stale_states():
+    m = builtin_profile()
+    text = printer_cfg(m)
+    start = section(text, "gcode_macro SLS_START")
+    assert start.index("SET_PIN PIN=laser_start VALUE=0") < start.index("CLEAR_PAUSE") < start.index("G28")
+    assert "printer.pause_resume.is_paused or not printer.virtual_sdcard.is_active" in section(
+        text, "gcode_macro SLS_LASER"
+    )
+    # SLS_LASER pauses the job for every scan, so "is_active" is False then: unload must check the print state
+    unload = section(text, "gcode_macro _SLS_UNLOAD")
+    assert 'printer.print_stats.state in ["printing", "paused"]' in unload and "is_active" not in unload
+    for bin_ in ("build", "feed"):
+        release = section(text, f"gcode_button {bin_}_bin_up").split("release_gcode:\n")[1]
+        assert release.lstrip().startswith("_SLS_STOP")  # the laser goes off before anything slower
+    done = section(text, "gcode_button laser_done")
+    assert "pin: ~" in done and "debounce_delay:" in done
+    assert "recover_velocity: 3 " in section(text, "pause_resume")
+
+
+def test_controller_fan_never_falls_back_to_an_extruder():
+    m = builtin_profile()
+    for h in m.heaters:
+        h.sensor = None
+    fan = section(printer_cfg(m), "controller_fan electronics")
+    assert "heater: \n" in fan or fan.rstrip().endswith("heater:")
+
+
+def test_profiles_cannot_remove_limits_or_sneak_in_odd_values():
+    good = builtin_profile().to_dict()
+    heater = dict(good["heaters"][0])
+    for change, message in (
+        ({"heaters": [{**heater, "max_temp": float("inf")}]}, "max_temp"),
+        ({"heaters": [{**heater, "max_temp": 1000}]}, "max_temp"),
+        ({"heaters": [{**heater, "name": "laser_start"}]}, "already used"),
+        ({"heaters": [{**heater, "name": "pïston"}]}, "small letters"),
+        ({"recoater": {"invert": ["false", "false"]}}, "invert"),
+        ({"laser": {"jump_delay": -500}}, "jump_delay"),
+        ({"laser": {"corner_delay": 10**12}}, "corner_delay"),
+    ):
+        with pytest.raises(JobError, match=message):
+            MachineProfile.from_dict({**good, **change})
+    m = MachineProfile.from_dict({**good, "process": {"base_layers": 30.0}, "build": {"microsteps": 16.0}})
+    assert type(m.process.base_layers) is int and "microsteps: 16\n" in printer_cfg(m)
+    m = builtin_profile()
+    m.process.soak_minutes = float("inf")
+    with pytest.raises(JobError, match="soak_minutes"):
+        m.validate()
+
+
+def test_the_laser_needs_the_handshake():
+    m = builtin_profile()
+    m.laser.handshake = False
+    assert make_job(layers(), SliceConfig(), m).laser_on is False
+    with pytest.raises(JobError, match="handshake"):
+        make_job(layers(), SliceConfig(), m, laser_on=True)
+
+
+def test_scan_time_counts_the_controller_waits():
+    m = builtin_profile()
+    plain = make_job(layers(count=1), SliceConfig(), m).scans[0]
+    m.laser.jump_delay, m.laser.laser_on_delay, m.laser.laser_off_delay, m.laser.corner_delay = 500, 200, 200, 100
+    slow = make_job(layers(count=1), SliceConfig(), m).scans[0]
+    corners = sum(max(0, len(r.points) - 2) for r in slow.runs)
+    assert slow.seconds - plain.seconds == pytest.approx(len(slow.runs) * 900e-6 + corners * 100e-6)
+
+
+def test_short_soaks_are_not_rounded_away():
+    m = builtin_profile()
+    m.process.piston_temp, m.process.soak_minutes = 150, 0.05
+    job, _ = job_for(m)
+    lines = motion_gcode(job, m).splitlines()
+    i = next(i for i, x in enumerate(lines) if x.startswith("SLS_PREHEAT"))
+    assert lines[i + 1] == "G4 P3000" and lines[i + 2].startswith("SLS_LAYER")
