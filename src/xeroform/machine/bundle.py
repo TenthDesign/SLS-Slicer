@@ -925,6 +925,8 @@ def _laser_problems(machine: MachineProfile, laser_on: bool, st: _LayerStats) ->
 def _unsafe_name(info: zipfile.ZipInfo) -> str | None:
     """Why a member name could escape a folder if someone extracted the job ("zip slip"), or None."""
     name = info.filename
+    if "\\" in info.orig_filename:  # checked first: on Windows zipfile turns a backslash into "/" in .filename
+        return "it uses a backslash"
     if info.orig_filename != name:
         return "it has a hidden character (NUL) in it"
     if not name:

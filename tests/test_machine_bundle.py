@@ -97,7 +97,11 @@ def repack(path, items, out=None, resign=True, method=zipfile.ZIP_DEFLATED):
     out = out or path
     with zipfile.ZipFile(out, "w") as zf:
         for name, data in items:
-            info = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0)) if isinstance(name, str) else name
+            if isinstance(name, str):
+                info = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
+                info.filename = name  # keep the raw name: on Windows ZipInfo turns a backslash into "/"
+            else:
+                info = name
             zf.writestr(info, data, compress_type=method)
     return out
 
