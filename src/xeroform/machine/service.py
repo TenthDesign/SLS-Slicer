@@ -852,15 +852,18 @@ class PrintService:
                 self._event(f"Waiting: {why}")
 
     def _gate(self, step: str):
-        """Wait until the Supervisor allows ``step``. HOLD blockers wait; a latched blocker pauses the job."""
+        """Wait until the Supervisor allows ``step``. HOLD blockers wait; a latched blocker pauses the job.
+        Returns True if it paused on the way (the pause drops bed-ready and disarms; the caller must redo that)."""
+        paused = False
         while True:
             if self._pause_wanted:
                 yield from self._paused(step)
+                paused = True
                 continue
             d = self._check(step)
             if d.ok:
                 self._note_wait("")
-                return
+                return paused
             if any(b.latched for b in d.blockers):
                 self._pause_wanted = " ".join(d.reasons)
                 continue
@@ -1285,11 +1288,13 @@ class PrintService:
                 yield self.now + 0.05
             if not self._pause_wanted:
                 if self.laser_enabled:
-                    yield from self._gate("ARM")
+                    if (yield from self._gate("ARM")):
+                        continue  # paused: bed-ready went off, so start the layer's checks again from SETTLE
                     self._set_state("ARM")
                     self.scan.link.send("arm", layer=layer)
                     self._armed = True
-                yield from self._gate("SCAN" if self.laser_enabled else "SETTLE")
+                if (yield from self._gate("SCAN" if self.laser_enabled else "SETTLE")):
+                    continue
                 self._set_state("SCAN")
                 rec.t_scan_start = rec.t_scan_start or self.now
                 seq = self._scan_seq

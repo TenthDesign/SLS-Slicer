@@ -36,8 +36,11 @@ def parse_fault(spec: str) -> tuple[str | FaultKind, str | int | None, float, fl
     if kind_s in kinds:
         kind = kinds[kind_s]
         tgt: str | int | None = target or None
-        if isinstance(FAULT_KINDS[kind].targets[0], int) and tgt is not None:
+        targets = FAULT_KINDS[kind].targets
+        if isinstance(targets[0], int) and tgt is not None and tgt.isdigit():
             tgt = int(tgt)
+        if tgt not in targets:
+            raise argparse.ArgumentTypeError(f"fault {kind_s} takes a target from {targets}: {kind_s}:TARGET@SECONDS")
         return kind, tgt, at_s, dur_s
     if kind_s in SIM_FAULTS:
         return kind_s, target or None, at_s, dur_s
@@ -104,7 +107,7 @@ def run(path: str, args, machine=None) -> int:
     damaged = sum(v["corrupted"] for v in links.values())
     print(f"Links: {sent} blocks written, {lost} lost, {damaged} damaged (all recovered by the link)")
     svc.close()
-    return 0 if svc.state == "DONE" else 1
+    return 0 if svc.state == "DONE" and not sim.violations else 1  # light with a precondition false is a failure
 
 
 def main(argv: list[str] | None = None) -> int:
