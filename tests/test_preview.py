@@ -96,5 +96,5 @@ def test_a_file_name_cannot_pull_the_data_into_the_title(ring_layers, tmp_path):
 
     path = tmp_path / "p.html"
     write_preview(ring_layers, str(path), title="my__DATA__part")
-    text = path.read_text()
+    text = path.read_text(encoding="utf-8")
     assert "<title>my__DATA__part</title>" in text and text.count('"layers"') == 1
