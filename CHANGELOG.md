@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.5.0b1 (2026-12-31)
+
+First Tenth Slicer beta. The Mac release also comes as a .dmg.
 
 - Print jobs now cool down slowly: after the last layer every heater steps down
   1 °C at a time, at 0.5 °C a minute, to 50 °C (`process.cool_rate`, `open_temp`).
