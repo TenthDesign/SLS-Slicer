@@ -1,3 +1,5 @@
+<img src="docs/brand/tenth-slicer-icon.png" alt="Tenth Slicer icon: a block of sliced powder layers with a laser hatching the top one" width="96" align="right">
+
 # Tenth Slicer
 
 [![Tests](https://github.com/TenthDesign/SLS-Slicer/actions/workflows/tests.yml/badge.svg)](https://github.com/TenthDesign/SLS-Slicer/actions/workflows/tests.yml)

@@ -32,7 +32,9 @@ def test_macos_release_uses_the_app_the_spec_builds():
     release = (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
     assert app == "Tenth Slicer.app"
     assert f'"dist/{app}/Contents/MacOS/{exe}" --smoke-test' in release
-    assert f'ditto "dist/{app}" "dmg/{app}"' in release and "hdiutil create" in release
+    assert f'dmgbuild -s packaging/dmg/settings.py -D app="dist/{app}"' in release
+    for name in ("settings.py", "background.png", "background@2x.png"):
+        assert (ROOT / "packaging" / "dmg" / name).is_file()
     assert f'--keepParent "dist/{app}"' in release
     assert "dist/XeroForm.app" not in release
     # the Mac installer unpacks the same app
