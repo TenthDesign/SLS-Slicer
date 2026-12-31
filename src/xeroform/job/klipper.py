@@ -27,7 +27,7 @@ def motion_gcode(job, machine: MachineProfile) -> str:
     ]
     if p.piston_temp or p.wall_temp or p.lamp_temp:
         out.append(f"SLS_PREHEAT PISTON={p.piston_temp:g} WALLS={p.wall_temp:g} LAMPS={p.lamp_temp:g}")
-        out += [f"G4 P{SOAK_SLICE * 1000}"] * round(p.soak_minutes * 60 / SOAK_SLICE)
+        out += _wait(p.soak_minutes * 60)
     for r in job.recoats:
         out.append(f"SLS_LAYER N={r.number} BUILD={r.build_down:.4f} FEED={r.feed_up:.4f}")
         if r.scan is not None and machine.laser.handshake:
@@ -91,6 +91,7 @@ max_z_accel: {machine.feed.accel:g}
 path: ~/printer_data/gcodes
 
 [pause_resume]
+recover_velocity: {min(machine.build.speed, machine.feed.speed):g}  # mm/s; RESUME's move back runs on the beds
 
 [respond]
 
@@ -205,8 +206,8 @@ min_temp: 0
 max_temp: 150
 """
         )
-    heater = f"heater: {', '.join(names)}\n" if names else ""
-    out.append(f"[controller_fan electronics]\npin: {b.fans[0]}\n{heater}")
+    # always set: left out, Klipper looks for a heater called "extruder" and won't start
+    out.append(f"[controller_fan electronics]\npin: {b.fans[0]}\nheater: {', '.join(names)}\n")
     return "\n".join(out)
 
 
@@ -225,8 +226,8 @@ pin: ^!{b.inputs[4 + i]}
 press_gcode:
   RESPOND MSG="{bin_} bin is up"
 release_gcode:
-{off}  SET_STEPPER_ENABLE STEPPER=stepper_{axis} ENABLE=0
   _SLS_STOP MSG="{bin_} bin was let down"
+{off}  SET_STEPPER_ENABLE STEPPER=stepper_{axis} ENABLE=0
 """
         )
     out.append(
@@ -252,7 +253,8 @@ shutdown_value: 0
 
 # laser_done: goes high when the layer is finished, low again after laser_start drops
 [gcode_button laser_done]
-pin: {b.gpio[1]}
+pin: ~{b.gpio[1]}  # ~ = pull-down, so an unplugged controller never reads as done
+debounce_delay: 0.005
 press_gcode:
   _SLS_LASER_DONE
 
@@ -326,6 +328,7 @@ gcode:
   {{% if s.feed_start + params.RISE|float > {machine.feed.travel:g} + 0.0001 %}}
     {{action_raise_error("The build needs more powder than the feed bin holds")}}
   {{% endif %}}
+{drop}  CLEAR_PAUSE  # a pause left over from an earlier job would make every PAUSE below do nothing
   SET_GCODE_VARIABLE MACRO=_SLS VARIABLE=waiting VALUE=0
   RESPOND MSG="Job {{params.JOB}}. Laser {{'ON' if params.LASER|int else 'off'}}"
   G28
@@ -391,8 +394,8 @@ gcode:
 
 [gcode_macro _SLS_UNLOAD]
 gcode:
-  {{% if printer.virtual_sdcard.is_active %}}
-    {{action_raise_error("A job is running")}}
+  {{% if printer.print_stats.state in ["printing", "paused"] %}}
+    {{action_raise_error("A job is running or paused")}}
   {{% endif %}}
   {{% set axis = params.AXIS %}}
   {{% set at = printer.toolhead.position[axis|lower] %}}
@@ -417,6 +420,9 @@ gcode:
 description: Hand layer N to the laser controller. The job waits here until it answers
 gcode:
   _SLS_CHECK_SHUT
+  {% if printer.pause_resume.is_paused or not printer.virtual_sdcard.is_active %}
+    {action_raise_error("SLS_LASER only runs inside a running job")}
+  {% endif %}
   {% if printer["gcode_button laser_done"].state == "PRESSED" %}
     {action_raise_error("The laser controller still says done from the last layer")}
   {% endif %}
