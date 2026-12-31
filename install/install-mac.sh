@@ -1,7 +1,7 @@
 #!/bin/sh
 # Install or update XeroForm on a Mac:
 #
-#   curl -fsSL https://raw.githubusercontent.com/elishahalperin-ctrl/sls-slicer/main/install/install-mac.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/TenthDesign/SLS-Slicer/main/install/install-mac.sh | sh
 #
 # Downloads the latest release for this Mac (Apple Silicon or Intel), checks it
 # against the release's SHA256SUMS.txt, installs it into /Applications (or
@@ -14,7 +14,7 @@
 # leaves the old version working.
 set -eu
 
-BASE="${XEROFORM_RELEASE_URL:-https://github.com/elishahalperin-ctrl/sls-slicer/releases/latest/download}"
+BASE="${XEROFORM_RELEASE_URL:-https://github.com/TenthDesign/SLS-Slicer/releases/latest/download}"
 DEST="${XEROFORM_DEST:-/Applications}"
 WAIT_SECONDS="${XEROFORM_WAIT:-120}"
 

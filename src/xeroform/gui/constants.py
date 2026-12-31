@@ -4,7 +4,7 @@ from ..project import EXTENSION
 
 APP_NAME = "Tenth"  # its own name, so its settings stay apart from an installed XeroForm's
 DISPLAY_NAME = "Tenth Slicer"  # what the user sees; APP_NAME stays, or saved settings would reset
-REPO_URL = "https://github.com/elishahalperin-ctrl/sls-slicer"
+REPO_URL = "https://github.com/TenthDesign/SLS-Slicer"
 MODEL_EXTENSIONS = (".stl", ".obj", ".ply", ".3mf", ".off", ".glb")
 MODEL_FILTER = "3D models (*.stl *.STL *.obj *.ply *.3mf *.3MF);;All files (*)"
 PROJECT_EXTENSIONS = (EXTENSION,)

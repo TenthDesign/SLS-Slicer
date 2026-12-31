@@ -33,10 +33,10 @@ dependencies = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/elishahalperin-ctrl/sls-slicer"
-Releases = "https://github.com/elishahalperin-ctrl/sls-slicer/releases"
-Issues = "https://github.com/elishahalperin-ctrl/sls-slicer/issues"
-Changelog = "https://github.com/elishahalperin-ctrl/sls-slicer/blob/main/CHANGELOG.md"
+Homepage = "https://github.com/TenthDesign/SLS-Slicer"
+Releases = "https://github.com/TenthDesign/SLS-Slicer/releases"
+Issues = "https://github.com/TenthDesign/SLS-Slicer/issues"
+Changelog = "https://github.com/TenthDesign/SLS-Slicer/blob/main/CHANGELOG.md"
 Upstream = "https://github.com/oumarknt31/xeroform-slicer"
 
 [project.optional-dependencies]

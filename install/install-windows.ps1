@@ -1,6 +1,6 @@
 # Install or update XeroForm on Windows, for the current user (no admin needed):
 #
-#   irm https://raw.githubusercontent.com/elishahalperin-ctrl/sls-slicer/main/install/install-windows.ps1 | iex
+#   irm https://raw.githubusercontent.com/TenthDesign/SLS-Slicer/main/install/install-windows.ps1 | iex
 #
 # Downloads the latest release, checks it against the release's SHA256SUMS.txt,
 # installs it into %LOCALAPPDATA%\Programs\XeroForm with a Start menu shortcut
@@ -14,7 +14,7 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'   # makes Invoke-WebRequest much faster
 
 $base = if ($env:XEROFORM_RELEASE_URL) { $env:XEROFORM_RELEASE_URL } else {
-    'https://github.com/elishahalperin-ctrl/sls-slicer/releases/latest/download' }
+    'https://github.com/TenthDesign/SLS-Slicer/releases/latest/download' }
 $root = if ($env:XEROFORM_DEST) { $env:XEROFORM_DEST } else { Join-Path $env:LOCALAPPDATA 'Programs' }
 $file = 'XeroForm-Windows.zip'
 

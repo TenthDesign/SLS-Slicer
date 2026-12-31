@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.1.0 (2026-12-31)
+
+First Tenth Slicer release. The Mac app also comes as a .dmg.
 
 - The heat estimate gives energy against what melts one layer (about 5.8x at the
   starting settings), not a temperature. The old peak of ~820 °C came from
@@ -18,10 +20,6 @@
   times count the laser controller's delays.
 - The window says Tenth Slicer, and settings it has no field for (units,
   contour counts) are kept when a project is saved.
-
-## 0.5.0b1 (2026-12-31)
-
-First Tenth Slicer beta. The Mac release also comes as a .dmg.
 
 - Print jobs now cool down slowly: after the last layer every heater steps down
   1 °C at a time, at 0.5 °C a minute, to 50 °C (`process.cool_rate`, `open_temp`).
@@ -54,7 +52,11 @@ First Tenth Slicer beta. The Mac release also comes as a .dmg.
 - Scrolling the settings no longer changes the number under the mouse.
 - The build volume starts as the Tenth printer's, 95 x 95 x 115 mm.
 
-## 0.4.0 (2026-10-18)
+## Before Tenth Slicer
+
+Tenth Slicer started from XeroForm Slicer by Oumar Kante. Its releases were:
+
+### XeroForm 0.4.0 (2026-10-18)
 
 - The plate in 3D: every copy of every part where it will be printed. Drag a
   part to move it, click a face to lay the part flat on it (*Pick a face*), and
@@ -74,7 +76,7 @@ First Tenth Slicer beta. The Mac release also comes as a .dmg.
 - The command line slices a saved project: `xeroform build.xeroform -o build.cli`.
 - Projects save the parts' own settings and the places of parts placed by hand.
 
-## 0.3.0 (2026-10-18)
+### XeroForm 0.3.0 (2026-10-18)
 
 - Orient parts in the app: X/Y/Z angles, ±90° turns, *Lay flat* (rests the
   part on its largest flat face, then the next), *Lowest height* (fewest
@@ -82,7 +84,7 @@ First Tenth Slicer beta. The Mac release also comes as a .dmg.
 - `--orient lowest` and `--rotate X Y Z` on the command line.
 - Orientation is saved in project files.
 
-## 0.2.0 (2026-10-17)
+### XeroForm 0.2.0 (2026-10-17)
 
 - The Python package is now `xeroform` (`import xeroform`, `python -m xeroform`).
   The `slicerkit` commands and `.slicerkit` project files are no longer
@@ -91,7 +93,7 @@ First Tenth Slicer beta. The Mac release also comes as a .dmg.
 - The Linux installer registers the app icon with the desktop.
 - Screenshots in the README, security policy and bug report template.
 
-## 0.1.1 (2026-10-17)
+### XeroForm 0.1.1 (2026-10-17)
 
 - The one-line installers wait for you to quit a running XeroForm before
   updating, instead of closing it and losing unsaved work.
@@ -105,7 +107,7 @@ First Tenth Slicer beta. The Mac release also comes as a .dmg.
 - MIT license, third-party notices (also inside the app), this changelog.
 - Screen-reader names for icon-only buttons; slightly larger small labels.
 
-## 0.1.0 (2026-10-17)
+### XeroForm 0.1.0 (2026-10-17)
 
 First release: slicing, laser settings, scan order, nesting, HTML preview,
 command line and the XeroForm desktop app for macOS, Windows and Linux.
