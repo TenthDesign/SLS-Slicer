@@ -5,7 +5,7 @@ name: Release
 # a GitHub Release with SHA256SUMS.txt. "Run workflow" builds without publishing.
 #
 # File names carry no version, so the installers can always download
-# https://github.com/elishahalperin-ctrl/sls-slicer/releases/latest/download/<file>.
+# https://github.com/TenthDesign/SLS-Slicer/releases/latest/download/<file>.
 # A tag with a dash (v0.5.0-beta.1) is published as a pre-release, which "latest" skips.
 on:
   push:

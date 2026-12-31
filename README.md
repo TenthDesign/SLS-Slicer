@@ -31,8 +31,7 @@ load models -> pack the build -> slice into layers -> outlines + laser fill -> p
 
 ## Get the app
 
-**Beta download:** open [Releases](https://github.com/TenthDesign/SLS-Slicer/releases) and take the newest
-pre-release.
+**Download:** open the [latest release](https://github.com/TenthDesign/SLS-Slicer/releases/latest).
 
 | Your computer | File |
 | --- | --- |
@@ -56,8 +55,16 @@ xattr -dr com.apple.quarantine "/Applications/Tenth Slicer.app"
 
 On Windows, run **XeroForm.exe** from the unzipped folder and choose **More info ▸ Run anyway** if Windows warns you.
 
-The one-line installers in `install/` download GitHub's latest full release, which skips betas, so they will work once
-a non-beta version is out.
+Or install and update with one line, which also checks the download and skips the security prompt:
+
+```bash
+# Mac (Terminal)
+curl -fsSL https://raw.githubusercontent.com/TenthDesign/SLS-Slicer/main/install/install-mac.sh | sh
+# Windows (PowerShell)
+irm https://raw.githubusercontent.com/TenthDesign/SLS-Slicer/main/install/install-windows.ps1 | iex
+# Linux (x86-64)
+curl -fsSL https://raw.githubusercontent.com/TenthDesign/SLS-Slicer/main/install/install-linux.sh | sh
+```
 
 **From source** (any system with Python 3.11):
 
@@ -218,11 +225,11 @@ in [CLAUDE.md](CLAUDE.md).
 
 To publish a release, set `__version__` in `src/xeroform/__init__.py`, add it to [CHANGELOG.md](CHANGELOG.md), and
 push a tag. GitHub Actions builds the app for macOS (Apple Silicon and Intel, `.dmg` and `.zip`), Windows and Linux,
-checks each build starts and slices, and publishes them with `SHA256SUMS.txt`. A tag with a dash is published as a
-pre-release:
+checks each build starts and slices, and publishes them with `SHA256SUMS.txt`. A tag with a dash, like
+`v0.2.0-beta.1`, is published as a pre-release:
 
 ```bash
-git tag v0.5.0-beta.1 && git push origin v0.5.0-beta.1
+git tag v0.1.1 && git push origin v0.1.1
 ```
 
 ## Status

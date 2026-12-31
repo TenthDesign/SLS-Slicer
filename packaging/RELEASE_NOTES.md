@@ -1,8 +1,8 @@
 Tenth Slicer, the slicer for the Tenth SLS printer. It is based on
 [XeroForm Slicer](https://github.com/oumarknt31/xeroform-slicer) by Oumar Kante. See
-[CHANGELOG.md](https://github.com/elishahalperin-ctrl/sls-slicer/blob/main/CHANGELOG.md) for what changed.
+[CHANGELOG.md](https://github.com/TenthDesign/SLS-Slicer/blob/main/CHANGELOG.md) for what changed.
 
-**This is a beta, and the Tenth printer isn't built yet.** Nothing here has run on a real printer. Print jobs keep the
+**This is the first release, and the Tenth printer isn't built yet.** Nothing here has run on a real printer. Print jobs keep the
 laser off unless you switch it on for that export. The heat estimate is rough and its numbers aren't reliable yet.
 
 ## Mac
