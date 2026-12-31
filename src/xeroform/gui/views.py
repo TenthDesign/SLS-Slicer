@@ -81,8 +81,7 @@ def _thermal_rgba(norm: np.ndarray) -> np.ndarray:
 
 
 def paint_canvas(p: QPainter, widget: QWidget) -> None:
-    """The viewer background: the same as the card around it, so the view has no edges."""
-    p.fillRect(widget.rect(), theme.color("canvas"))
+    """The viewer background: nothing, so the frosted card around it shows and the view has no edges."""
 
 
 def _overlay_text(p: QPainter, widget: QWidget, text: str, corner: str) -> None:

@@ -2,8 +2,8 @@
 
 The mark is a block of sliced powder layers seen from above at an angle, with the
 laser hatching its top layer: the one thing an SLS printer does, layer after layer.
-The app icon draws it as frosted glass on a graphite tile with a glass rim, lit from
-above, with the laser glowing under the frosted top. The plain mark (for the window
+The app icon draws it as layered glass on a graphite squircle with a thin specular
+rim, lit from above: crisp edges and varied opacity, no glows or soft shadows. The plain mark (for the window
 header) stays flat white so the app can tint it. Coordinates are in
 design units on a 112 x 110 tile (the app draws the icon at that ratio).
 
@@ -69,23 +69,41 @@ def mark(cx: float, cy: float) -> list[str]:
     return out
 
 
+def _squircle(w: float, h: float, inset: float = 0.0, n: float = 4.6, steps: int = 96) -> str:
+    """A continuous-curve rounded square (a superellipse), the shape of a macOS icon."""
+    a, b = w / 2 - inset, h / 2 - inset
+    pts = []
+    for k in range(steps):
+        t = 2 * math.pi * k / steps
+        c, s = math.cos(t), math.sin(t)
+        x = w / 2 + a * math.copysign(abs(c) ** (2 / n), c)
+        y = h / 2 + b * math.copysign(abs(s) ** (2 / n), s)
+        pts.append(f"{x:.2f} {y:.2f}")
+    return "M" + " L".join(pts) + " Z"
+
+
+def _edge(points, opacity: float, width: float = 0.6) -> str:
+    d = "M" + " L".join(f"{x:.2f} {y:.2f}" for x, y in points)
+    return (
+        f'<path d="{d}" fill="none" stroke="#ffffff" stroke-opacity="{opacity:.2f}" '
+        f'stroke-width="{width}" stroke-linejoin="round" stroke-linecap="round"/>'
+    )
+
+
 def _glass_block(cx: float, cy: float) -> list[str]:
-    """The block as frosted glass: layers you can half see through, lit from above, the laser under a frosted top."""
+    """The block as layered glass: crisp-edged translucent sheets, each a little clearer than
+    the one above, under a frosted top sheet that the laser is hatching. No glows or soft
+    shadows: Apple's icon guidance asks for clearly defined edges and varied opacity instead."""
     out = []
     for i in range(LAYERS):
         z0, z1 = i * THICK, i * THICK + THICK - 1.2
         p = lambda x, y, z: _point(cx, cy, x, y, z)  # noqa: E731
         left = [p(0, 1, z0), p(1, 1, z0), p(1, 1, z1), p(0, 1, z1)]
         right = [p(1, 1, z0), p(1, 0, z0), p(1, 0, z1), p(1, 1, z1)]
-        lift = 0.05 * i  # higher layers catch more light
-        out.append(_poly(left, fill="url(#glassL)", fill_opacity=f"{0.62 + lift:.2f}"))
-        out.append(_poly(right, fill="url(#glassR)", fill_opacity=f"{0.50 + lift:.2f}"))
-        # a thin bright edge along the top of each slab, like the rim of a glass sheet
-        (ax, ay), (bx, by), (dx, dy) = p(0, 1, z1), p(1, 1, z1), p(1, 0, z1)
-        out.append(
-            f'<path d="M{ax:.2f} {ay:.2f} L{bx:.2f} {by:.2f} L{dx:.2f} {dy:.2f}" fill="none" stroke="#ffffff" '
-            f'stroke-opacity="{0.35 + lift:.2f}" stroke-width="0.6" stroke-linejoin="round"/>'
-        )
+        lift = 0.045 * i  # higher sheets catch more light
+        out.append(_poly(left, fill="url(#glassL)", fill_opacity=f"{0.58 + lift:.2f}"))
+        out.append(_poly(right, fill="url(#glassR)", fill_opacity=f"{0.46 + lift:.2f}"))
+        out.append(_edge([p(0, 1, z1), p(1, 1, z1), p(1, 0, z1)], 0.45 + lift))
     top = LAYERS * THICK - 1.2
     p = lambda x, y: _point(cx, cy, x, y, top)  # noqa: E731
     face = [p(0, 0), p(1, 0), p(1, 1), p(0, 1)]
@@ -95,79 +113,63 @@ def _glass_block(cx: float, cy: float) -> list[str]:
         f = k / (lines + 1)
         end = 1.0 if k < lines else 0.5
         (x1, y1), (x2, y2) = p(f, 0.06), p(f, end)
-        # a soft glow under each line, then the line: light seen through frosted glass
-        out.append(
-            f'<line x1="{x1:.2f}" y1="{y1:.2f}" x2="{x2:.2f}" y2="{y2:.2f}" stroke="{LASER}" '
-            f'stroke-opacity="0.28" stroke-width="3.2" stroke-linecap="round"/>'
-        )
         out.append(
             f'<line x1="{x1:.2f}" y1="{y1:.2f}" x2="{x2:.2f}" y2="{y2:.2f}" stroke="{HATCH}" '
-            f'stroke-width="1.3" stroke-linecap="round"/>'
+            f'stroke-width="1.45" stroke-linecap="round"/>'
         )
     out.append(_poly(face, fill="url(#frostSheen)"))  # the frost over the hatching
-    (ax, ay), (bx, by), (dx, dy), (ex, ey) = face
-    out.append(
-        f'<path d="M{ex:.2f} {ey:.2f} L{ax:.2f} {ay:.2f} L{bx:.2f} {by:.2f}" fill="none" stroke="#ffffff" '
-        f'stroke-opacity="0.9" stroke-width="0.8" stroke-linejoin="round"/>'
-    )
+    out.append(_edge([face[3], face[0], face[1]], 0.95, 0.8))
     tx, ty = p(lines / (lines + 1), 0.5)
     out.append(
-        f'<line x1="{tx:.2f}" y1="7" x2="{tx:.2f}" y2="{ty:.2f}" stroke="url(#beam)" '
-        f'stroke-width="1.7" stroke-linecap="round"/>'
+        f'<line x1="{tx:.2f}" y1="9" x2="{tx:.2f}" y2="{ty:.2f}" stroke="url(#beam)" '
+        f'stroke-width="1.6" stroke-linecap="round"/>'
     )
-    out.append(f'<circle cx="{tx:.2f}" cy="{ty:.2f}" r="5.5" fill="url(#spot)"/>')
-    out.append(f'<circle cx="{tx:.2f}" cy="{ty:.2f}" r="2.2" fill="#fff4ee"/>')
+    out.append(f'<circle cx="{tx:.2f}" cy="{ty:.2f}" r="2.3" fill="{LASER}"/>')
+    out.append(f'<circle cx="{tx:.2f}" cy="{ty:.2f}" r="0.8" fill="#fff6f0"/>')
     return out
 
 
 def icon_svg() -> str:
-    """The app icon: frosted glass layers on a graphite tile with a glass rim, lit from the top."""
-    cx, cy = 56, 54
-    base = _point(cx, cy, 0.5, 0.5, 0)
+    """The app icon: layered glass on a graphite squircle, with a thin specular rim."""
+    w, h = 112, 110
+    cx, cy = 56, 51
+    shape = _squircle(w, h)
+    rim = _squircle(w, h, inset=0.7)
     beam_end = _point(cx, cy, 7 / 8, 0.5, LAYERS * THICK - 1.2)[1]
     body = "\n".join(_glass_block(cx, cy))
-    return f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 112 110">
+    return f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}">
 <defs>
-<linearGradient id="tile" x1="0" y1="0" x2="0" y2="1">
-<stop offset="0" stop-color="#3a3942"/><stop offset="0.55" stop-color="#25242b"/><stop offset="1" stop-color="#18171c"/>
+<linearGradient id="tile" x1="0" y1="0" x2="0.35" y2="1">
+<stop offset="0" stop-color="#43424c"/><stop offset="0.5" stop-color="#2a2930"/><stop offset="1" stop-color="#1a191e"/>
 </linearGradient>
-<radialGradient id="glow" cx="{base[0]:.1f}" cy="{base[1] - 6:.1f}" r="46" gradientUnits="userSpaceOnUse">
-<stop offset="0" stop-color="{LASER}" stop-opacity="0.30"/><stop offset="1" stop-color="{LASER}" stop-opacity="0"/>
-</radialGradient>
 <linearGradient id="sheen" x1="0" y1="0" x2="0" y2="1">
-<stop offset="0" stop-color="#ffffff" stop-opacity="0.16"/><stop offset="0.45" stop-color="#ffffff" stop-opacity="0.03"/>
-<stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+<stop offset="0" stop-color="#ffffff" stop-opacity="0.10"/><stop offset="0.55" stop-color="#ffffff" stop-opacity="0"/>
 </linearGradient>
 <linearGradient id="rim" x1="0" y1="0" x2="0" y2="1">
-<stop offset="0" stop-color="#ffffff" stop-opacity="0.38"/><stop offset="0.5" stop-color="#ffffff" stop-opacity="0.06"/>
-<stop offset="1" stop-color="#ffffff" stop-opacity="0.10"/>
+<stop offset="0" stop-color="#ffffff" stop-opacity="0.42"/><stop offset="0.35" stop-color="#ffffff" stop-opacity="0.08"/>
+<stop offset="0.8" stop-color="#ffffff" stop-opacity="0.04"/><stop offset="1" stop-color="#ffffff" stop-opacity="0.18"/>
 </linearGradient>
 <linearGradient id="glassL" x1="0" y1="0" x2="1" y2="0">
-<stop offset="0" stop-color="#e9edf5"/><stop offset="1" stop-color="#b9bfcc"/>
+<stop offset="0" stop-color="#eef1f7"/><stop offset="1" stop-color="#bcc2ce"/>
 </linearGradient>
 <linearGradient id="glassR" x1="0" y1="0" x2="1" y2="0">
-<stop offset="0" stop-color="#9ea4b2"/><stop offset="1" stop-color="#6d7280"/>
+<stop offset="0" stop-color="#a3a9b6"/><stop offset="1" stop-color="#727785"/>
 </linearGradient>
 <linearGradient id="frostTop" x1="0" y1="0" x2="1" y2="1">
-<stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#dde2ec"/>
+<stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#e1e5ee"/>
 </linearGradient>
 <linearGradient id="frostSheen" x1="0" y1="0" x2="1" y2="1">
-<stop offset="0" stop-color="#ffffff" stop-opacity="0.42"/><stop offset="0.6" stop-color="#ffffff" stop-opacity="0.12"/>
-<stop offset="1" stop-color="#ffffff" stop-opacity="0.28"/>
+<stop offset="0" stop-color="#ffffff" stop-opacity="0.40"/><stop offset="0.6" stop-color="#ffffff" stop-opacity="0.10"/>
+<stop offset="1" stop-color="#ffffff" stop-opacity="0.26"/>
 </linearGradient>
-<linearGradient id="beam" x1="0" y1="7" x2="0" y2="{beam_end:.1f}" gradientUnits="userSpaceOnUse">
+<linearGradient id="beam" x1="0" y1="9" x2="0" y2="{beam_end:.1f}" gradientUnits="userSpaceOnUse">
 <stop offset="0" stop-color="{LASER}" stop-opacity="0"/><stop offset="1" stop-color="{LASER}"/>
 </linearGradient>
-<radialGradient id="spot" cx="0.5" cy="0.5" r="0.5">
-<stop offset="0" stop-color="{LASER}" stop-opacity="0.95"/><stop offset="1" stop-color="{LASER}" stop-opacity="0"/>
-</radialGradient>
 </defs>
-<rect x="0" y="0" width="112" height="110" rx="24" fill="url(#tile)"/>
-<rect x="0" y="0" width="112" height="110" rx="24" fill="url(#glow)"/>
-<ellipse cx="{base[0]:.1f}" cy="{base[1] + 3:.1f}" rx="22" ry="5.5" fill="#000000" fill-opacity="0.22"/>
+<path d="{shape}" fill="url(#tile)"/>
+<path d="{shape}" fill="url(#sheen)"/>
 {body}
-<path d="M24 0 H88 A24 24 0 0 1 112 24 V40 C80 50 32 50 0 40 V24 A24 24 0 0 1 24 0 Z" fill="url(#sheen)"/>
-<rect x="0.7" y="0.7" width="110.6" height="108.6" rx="23.3" fill="none" stroke="url(#rim)" stroke-width="1.4"/>
+<path d="{rim}" fill="none" stroke="url(#rim)" stroke-width="1.2"/>
 </svg>
 """
 
