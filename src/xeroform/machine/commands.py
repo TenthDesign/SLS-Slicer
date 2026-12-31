@@ -115,7 +115,10 @@ _SCAN_HOST: list[Spec] = [
     ("get_clock", ()),
     ("heartbeat", (("clock", "u32"),)),
     ("emergency_stop", ()),
-    ("scan_config", (("max_power", "u16"), ("watchdog_ticks", "u32"), ("dwell_limit_ticks", "u32"))),
+    (
+        "scan_config",
+        (("max_power", "u16"), ("watchdog_ticks", "u32"), ("dwell_limit_ticks", "u32"), ("dwell_move", "u16")),
+    ),
     ("layer_begin", (("layer", "u32"), ("segments", "u32"), ("crc", "u32"))),
     ("seg", (("kind", "u8"), ("x", "u16"), ("y", "u16"), ("ticks", "u32"), ("power", "u16"))),
     ("layer_commit", (("layer", "u32"),)),

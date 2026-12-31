@@ -47,11 +47,40 @@ Pieces, bottom up:
     ``finalize_config`` with a CRC) and turns the board's responses back into MOTION responses.
 ``MotionBoardSession``
     Runs the whole connect: link sync, identify, checks, uptime, config (or confirms an earlier one by CRC), clock
-    sync, ADC start, TMC setup. Then it forwards MOTION messages. Driven by ``poll(now)`` and ``receive(data, now)``.
+    sync, ADC start, buttons, TMC setup. Then it forwards MOTION messages. Driven by ``poll(now)`` and
+    ``receive(data, now)``. It also works out MOTION ``moves_done`` from the board itself: once the estimated board
+    clock is past a stepper's last step, it asks ``stepper_get_position`` and reports the queue drained only when
+    every stepper's answer equals the count it was sent (``drain`` below).
+``KlipperMotionPort``
+    The print service's motion port for a stock-Klipper board (``service.MessagePort``): takes whole MOTION messages,
+    checks the service's config messages against its own (``boardmap.motion_config_messages``), applies the host
+    interlocks (no bed-ready before a confirmed drain, no steps while bed-ready is on) and hands back MOTION
+    responses. A command the adapter refuses is dropped if it would only have turned bed-ready on; any other refusal
+    sends ``emergency_stop``.
+
+Layout: ``layout_from_profile`` builds the ``MotionLayout`` from ``boardmap.BoardMap`` (the same oids the service
+sends and the same pins the wiring uses). Homing switches are Klipper endstops (``config_endstop`` + ``trsync``,
+read on demand with ``endstop_query_state``, which answers with a fresh pin read). The thirteen safety inputs are
+Klipper ``buttons`` (``config_buttons``, ``buttons_add``, ``buttons_query``, ``buttons_ack``; at most 8 pins per
+object): the board samples them every ``buttons_rest_s``, accepts a level seen on two samples in a row, and sends
+``buttons_state`` with every unacknowledged state until the host acks it. ``buttons_query``'s last argument (named
+``invert``) seeds the board's idea of the current state, so the board reports at once when the pins differ from the
+seed; the host uses that as its "read the inputs now": it seeds with the opposite of what it believes, and if no
+report comes it asks again with the opposite seed, which differs from the real state in every bit.
+
+Shutdowns: ``SHUTDOWN_REASONS`` maps Klipper's own shutdown strings to ``boardmap.MotionShutdown``: "Command request"
+is EMERGENCY_STOP, "ADC out of range" is ADC_OUT_OF_RANGE, "Missed scheduling of next digital out event" (an
+output's max_duration ran out with nothing new from the host: how a lost host shows on stock Klipper, which has no
+heartbeat) is OUTPUT_TIMEOUT, and "Scheduled ... will exceed max_duration" (the host scheduled a change too late)
+is MAX_DURATION_EXCEEDED.
 
 Sources (behaviour re-implemented from documentation; Klipper is GPLv3 and none of its code is copied here):
 https://www.klipper3d.org/Protocol.html, https://www.klipper3d.org/MCU_Commands.html,
-https://www.klipper3d.org/Code_Overview.html, https://www.klipper3d.org/Config_Reference.html. Each format string was
+https://www.klipper3d.org/Code_Overview.html, https://www.klipper3d.org/Config_Reference.html. Behaviour of the
+firmware's buttons, endstop, stepper and digital-out commands was read from Klipper's src/buttons.c, src/endstop.c,
+src/stepper.c and src/gpiocmds.c (read through https://the-tk.com/cgit/kutter/, a mirror of Klipper) and of the
+host's buttons handling from klippy/extras/buttons.py: only the documented behaviour and the format strings were
+used, no code. Each format string was
 checked against the command declarations in Klipper's source at master of 2026-12-26 (release 0.14.0 era) and the
 older ADC form against a 2024 build; format strings are interface facts, and no code was taken. TMC2209 register
 layout and CRC8: the Trinamic TMC2209 datasheet (section "UART interface"). The SLS4All approach (C# host + stock
@@ -71,6 +100,7 @@ from collections import deque
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 
+from .boardmap import BoardMap, MotionShutdown, motion_config_messages
 from .commands import MOTION_HZ
 from .protocol import (
     MAX_PAYLOAD,
@@ -104,6 +134,7 @@ __all__ = [
     "KlipperError",
     "KlipperHostLink",
     "KlipperMotionAdapter",
+    "KlipperMotionPort",
     "MessageFormat",
     "MotionBoardSession",
     "MotionLayout",
@@ -114,6 +145,7 @@ __all__ = [
     "bootstrap_dictionary",
     "check_dictionary",
     "layout_from_profile",
+    "shutdown_reason",
     "check_schedule",
     "parse_format",
     "tmc_crc8",
@@ -136,40 +168,52 @@ IDENTIFY_CHUNK = 40  # bytes per identify request, as Klipper's host asks
 MAX_DICTIONARY_BYTES = 1 << 20  # compressed; real Klipper dictionaries are a few KiB
 MAX_DICTIONARY_JSON = 8 << 20
 
-# trsync reasons. The firmware only echoes these numbers back; these are the values Klipper's host uses.
+# trsync reasons: Tenth's own numbers. The firmware only stores the first one and echoes it back.
 REASON_ENDSTOP_HIT = 1
 REASON_HOST_REQUEST = 2
 REASON_PAST_END_TIME = 3
 REASON_COMMS_TIMEOUT = 4
 
-# Tenth's own shutdown reason codes (MOTION ``shutdown.reason`` is a u8) for Klipper's shutdown strings.
-# 255 = anything else; the text is always kept alongside.
-SHUTDOWN_REASONS: dict[str, int] = {
-    "Command request": 1,  # emergency_stop
-    "ADC out of range": 2,  # a thermistor left its window: the heater safety net fired
-    "Scheduled digital out event will exceed max_duration": 3,  # host went quiet on a timed output
-    "Missed scheduling of next digital out event": 3,
-    "Scheduled pwm event will exceed max_duration": 3,
-    "Missed scheduling of next hard pwm event": 3,
-    "Timer too close": 4,  # a command arrived too late for its clock
-    "Rescheduled timer in the past": 4,
-    "Stepper too far in past": 4,
-    "Move queue overflow": 5,  # host sent more timed moves than the board has slots
-    "Can't reset time when stepper active": 6,
-    "Invalid count parameter": 6,
-    "Not a valid pin": 7,  # a configuration the board can't carry out
-    "Not a valid ADC pin": 7,
-    "Not a valid PWM pin": 7,
-    "Can't assign oid": 7,
-    "Invalid oid type": 7,
-    "oids already allocated": 7,
-    "Already finalized": 7,
-    "tmcuart data too large": 7,
-    "Invalid analog_in bytes_per_report": 7,
-    "Command parser error": 8,  # the board couldn't parse what the host sent
-    "Invalid command": 8,
-    "Message encode error": 8,
+# Klipper's shutdown strings (the static_string_id enumeration) as MOTION shutdown reasons. Anything else is
+# MotionShutdown.UNKNOWN; the text is always kept alongside in the log. Strings from Klipper's src/*.c.
+_S = MotionShutdown
+SHUTDOWN_REASONS: dict[str, MotionShutdown] = {
+    "Command request": _S.EMERGENCY_STOP,  # emergency_stop (the host's, or the port's own interlock)
+    "ADC out of range": _S.ADC_OUT_OF_RANGE,  # a thermistor left its window: the heater safety net fired
+    "Missed scheduling of next digital out event": _S.OUTPUT_TIMEOUT,  # max_duration ran out: host quiet or late
+    "Missed scheduling of next hard pwm event": _S.OUTPUT_TIMEOUT,
+    "Scheduled digital out event will exceed max_duration": _S.MAX_DURATION_EXCEEDED,  # change scheduled too late
+    "Scheduled pwm event will exceed max_duration": _S.MAX_DURATION_EXCEEDED,
+    "Timer too close": _S.TIMER_TOO_CLOSE,  # a command arrived too late for its clock
+    "Rescheduled timer in the past": _S.TIMER_TOO_CLOSE,
+    "Stepper too far in past": _S.STEP_IN_PAST,
+    "Move queue overflow": _S.MOVE_QUEUE_OVERFLOW,  # host sent more timed moves than the board has slots
+    "Can't reset time when stepper active": _S.RESET_WHILE_MOVING,
+    "Invalid count parameter": _S.BAD_MESSAGE,
+    "Command parser error": _S.BAD_MESSAGE,  # the board couldn't parse what the host sent
+    "Invalid command": _S.BAD_MESSAGE,
+    "Message encode error": _S.BAD_MESSAGE,
+    "update_digital_out not valid with active queue": _S.BAD_MESSAGE,
+    "Can not set soft pwm cycle ticks while updates pending": _S.BAD_MESSAGE,
+    "Not a valid pin": _S.BAD_CONFIG,  # a configuration the board can't carry out
+    "Not a valid ADC pin": _S.BAD_CONFIG,
+    "Not a valid PWM pin": _S.BAD_CONFIG,
+    "Can't assign oid": _S.BAD_CONFIG,
+    "Invalid oid type": _S.BAD_CONFIG,
+    "oids already allocated": _S.BAD_CONFIG,
+    "Already finalized": _S.BAD_CONFIG,
+    "tmcuart data too large": _S.BAD_CONFIG,
+    "Invalid analog_in bytes_per_report": _S.BAD_CONFIG,
+    "Max of 8 buttons": _S.BAD_CONFIG,
+    "Set button past maximum button count": _S.BAD_CONFIG,
+    "Invalid buttons retransmit count": _S.BAD_CONFIG,
 }
+del _S
+
+
+def shutdown_reason(text) -> MotionShutdown:
+    """MOTION shutdown reason for one of Klipper's shutdown strings (or a number it couldn't name)."""
+    return SHUTDOWN_REASONS.get(text, MotionShutdown.UNKNOWN) if isinstance(text, str) else MotionShutdown.UNKNOWN
 
 
 class KlipperError(ProtocolError):
@@ -704,6 +748,16 @@ REQUIREMENTS: tuple[Requirement, ...] = (
         "analog_in_state oid=%c next_clock=%u value=%hu",
     ),
     _req("response", "TMC2209 replies", "tmcuart_response oid=%c read=%*s", feature="tmc"),
+    _req("command", "safety inputs (up to 8 per object)", "config_buttons oid=%c button_count=%c", feature="buttons"),
+    _req("command", "one pin of a buttons object", "buttons_add oid=%c pos=%c pin=%u pull_up=%c", feature="buttons"),
+    _req(
+        "command",
+        "start sampling the safety inputs; its last argument seeds the board's idea of their state",
+        "buttons_query oid=%c clock=%u rest_ticks=%u retransmit_count=%c invert=%c",
+        feature="buttons",
+    ),  # fmt: skip
+    _req("command", "acknowledge safety-input reports", "buttons_ack oid=%c count=%c", feature="buttons"),
+    _req("response", "safety-input changes", "buttons_state oid=%c ack_count=%c state=%*s", feature="buttons"),
 )
 
 # Optional commands: used if present, never required.
@@ -865,6 +919,12 @@ class KlipperHostLink:
     when the block carrying it was first written and whether it was ever resent (a clock sample from a resent block
     is ambiguous). ``receive(data, now)`` returns decoded board messages (board messages are never resent: a lost
     response is the caller's to retry). ``poll(now)`` handles retransmit timeouts. Never blocks; one thread only.
+
+    Which request a reply answers: the firmware moves its "next expected" number on as soon as it accepts a block,
+    then runs the block's commands (each reply is its own block, carrying that number), then sends the ack
+    (Klipper's src/command.c). So ``receive_tagged`` gives each message the full host sequence number its block
+    carried: a reply tagged N came from running host block N - 1 (``ticket_seq``). ``ack_tag`` is the highest number
+    seen on an empty block: every reply to a block below it has been sent, so one not received by then was lost.
     """
 
     def __init__(
@@ -905,6 +965,7 @@ class KlipperHostLink:
         self._probe_stage = 0  # 0 = not started, 1 = learning, 2 = confirming
         self._probe_deadline: float | None = None
         self._probes_left = max_probes
+        self.ack_tag = 0
 
     # -- state ------------------------------------------------------------------------------------------------------
 
@@ -923,6 +984,11 @@ class KlipperHostLink:
     def set_dictionary(self, kd: KlipperDictionary) -> None:
         self.dictionary = kd
         self._bootstrap = False
+
+    def ticket_seq(self, ticket: int) -> int | None:
+        """Full sequence number of the block that carried ``ticket``, or None if it isn't written yet."""
+        got = self._sent.get(ticket)
+        return None if got is None else got[1]
 
     def sent_time(self, ticket: int) -> tuple[float, bool] | None:
         """(first write time, ever resent) for a ticket's block, or None if not written yet."""
@@ -1038,9 +1104,13 @@ class KlipperHostLink:
 
     # -- receiving --------------------------------------------------------------------------------------------------
 
-    def _on_seq(self, seq4: int, empty: bool) -> None:
+    def _on_seq(self, seq4: int, empty: bool) -> int | None:
+        """Apply the board's "next expected" number; returns it as a full sequence number (None if stale)."""
         base = self._inflight[0].seq if self._inflight else self._next_seq
         delta = (seq4 - base) & SEQ_MASK
+        full = base + delta if delta <= len(self._inflight) else None
+        if empty and full is not None:
+            self.ack_tag = max(self.ack_tag, full)
         if 0 < delta <= len(self._inflight):
             for _ in range(delta):
                 self._inflight.popleft()
@@ -1058,6 +1128,7 @@ class KlipperHostLink:
                     self._deadline = self._now + self._rto
         else:
             self.stats.stale += 1  # acks a block never sent: stale or damaged; ignore
+        return full
 
     def _decode(self, payload: bytes) -> list[tuple[str, dict]]:
         if not self._bootstrap:
@@ -1070,18 +1141,23 @@ class KlipperHostLink:
             return []
 
     def receive(self, data: bytes, now: float) -> list[tuple[str, dict]]:
+        return [(name, f) for _tag, name, f in self.receive_tagged(data, now)]
+
+    def receive_tagged(self, data: bytes, now: float) -> list[tuple[int | None, str, dict]]:
+        """Like ``receive``, with each message's tag: the full host sequence number its block carried (see the
+        class docstring), None before sync or when the number doesn't fit the blocks in flight."""
         self._now = max(self._now, now)
-        out: list[tuple[str, dict]] = []
+        out: list[tuple[int | None, str, dict]] = []
         for seq4, payload in self._deframer.feed(data):
             if not self.synced:
                 if not payload and self._probe_stage:
                     self._on_probe_reply(seq4)
                 elif payload:
-                    out.extend(self._decode(payload))
+                    out.extend((None, n, f) for n, f in self._decode(payload))
                 continue
-            self._on_seq(seq4, not payload)
+            tag = self._on_seq(seq4, not payload)
             if payload:
-                out.extend(self._decode(payload))
+                out.extend((tag, n, f) for n, f in self._decode(payload))
         self.stats.messages_received += len(out)
         self.flush()
         return out
@@ -1443,10 +1519,17 @@ class StepperLine:
 
 @dataclass(frozen=True)
 class EndstopLine:
+    """A switch input. With ``stepper_oid`` it is a homing switch (Klipper endstop + trsync, stops that stepper);
+    without, a safety input read through Klipper's buttons."""
+
     tenth_oid: int
     name: str
     pin: PinSpec
-    stepper_oid: int  # Tenth stepper oid it stops
+    stepper_oid: int | None  # Tenth stepper oid it stops when homing; None = a buttons input
+
+    @property
+    def homing(self) -> bool:
+        return self.stepper_oid is not None
 
 
 @dataclass(frozen=True)
@@ -1489,6 +1572,12 @@ class MotionLayout:
     homing_rest_s: float = 100e-6  # endstop check period while homing
     trsync_expire_s: float = 0.25  # homing deadman: steppers stop if the host doesn't renew in this time
     trsync_report_s: float = 0.075
+    buttons_rest_s: float = 0.002  # sample period of the safety inputs (klippy/extras/buttons.py QUERY_TIME)
+    # samples before an unacked report is resent; Klipper's own host uses 50 (buttons.py RETRANSMIT_COUNT, 0.1 s),
+    # Tenth 8 (16 ms): a lost relay-feedback report must arrive again inside the Supervisor's 50 ms relay check
+    buttons_retransmit: int = 8
+    buttons_lead_s: float = 0.5  # a buttons_query starts this far ahead (a late one would shut the board down)
+    bed_ready: str = "bed_ready"  # name of the digital line the host interlocks guard
 
     def __post_init__(self):
         for kind, lines in (
@@ -1507,10 +1596,12 @@ class MotionLayout:
             raise KlipperError(f"pin(s) used twice: {', '.join(sorted(dup))}")
         stepper_oids = {s.tenth_oid for s in self.steppers}
         for e in self.endstops:
-            if e.stepper_oid not in stepper_oids:
+            if e.homing and e.stepper_oid not in stepper_oids:
                 raise KlipperError(f"endstop {e.name} stops stepper oid {e.stepper_oid}, which isn't in the layout")
         if not 1 <= self.adc_sample_count <= 255:
             raise KlipperError("adc_sample_count must be 1..255")
+        if not 1 <= self.buttons_retransmit < 128:
+            raise KlipperError("buttons_retransmit must be 1..127 (the firmware refuses 128 and up)")
 
     def pins_used(self) -> list[str]:
         out = []
@@ -1528,46 +1619,40 @@ class MotionLayout:
             f.add("soft_pwm")
         if any(s.tmc for s in self.steppers):
             f.add("tmc")
+        if any(not e.homing for e in self.endstops):
+            f.add("buttons")
         return f
 
 
-def layout_from_profile(machine=None, *, tmc: bool = True) -> MotionLayout:
-    """The Octopus layout Tenth's printer.cfg already used (job/klipper.py), from job/boards.py pins.
+def layout_from_profile(machine=None, *, tmc: bool = True, board_map: BoardMap | None = None) -> MotionLayout:
+    """The Octopus layout, built from ``boardmap.BoardMap`` so its Tenth oids are exactly the ones the print service
+    sends and its pins the ones the wiring uses (job/boards.py plus ``boardmap.OCTOPUS_SAFETY_PINS``).
 
-    Tenth oids: steppers 0 build bed, 1 feed bed, 2 recoater left, 3 recoater right (motion.axes_from_profile);
-    endstops share their stepper's oid; pwm and analog oids follow ``machine.heaters`` order (analog oids for
-    heaters with a sensor, then the chamber sensor); digital oids are one enable per stepper (0..3 with two
-    recoater motors), then bed_ready (EXP1_1), then permit (EXP1_3). bed_ready and permit get a 1 s deadman.
-    These choices are Tenth's own, to be agreed with the service that sends the MOTION messages.
+    Steppers with their TMC2209 UART pins; homing switches (endstops 10-13) and safety inputs (14-26, buttons) as
+    ``EndstopLine``; heater outputs as software PWM (``PwmLine``); thermistors (``AnalogLine``); bed-ready and permit
+    with a 1 s ``max_duration``; stepper enables (active low, no deadman). The chamber thermistor isn't configured:
+    the service doesn't read it.
     """
-    from ..job.boards import BOARDS
     from ..job.profile import MachineProfile
 
     m = machine if machine is not None else MachineProfile()
-    b = BOARDS[m.board]
-    if m.board != "octopus-v1.1":
-        raise KlipperError(f"only the BTT Octopus V1.1 is set up for stock Klipper here, not {b.name}")
-    names = ["build_bed", "feed_bed", "recoater_left", "recoater_right"][: 2 + m.recoater.motors]
-    currents = [m.build.current, m.feed.current] + [m.recoater.current] * m.recoater.motors
-    usteps = [m.build.microsteps, m.feed.microsteps] + [m.recoater.microsteps] * m.recoater.motors
-    steppers, endstops, digital = [], [], []
-    for i, name in enumerate(names):
-        mot = b.motors[i]
-        setup = TmcSetup(currents[i], usteps[i]) if tmc else None
-        steppers.append(StepperLine(i, name, PinSpec.parse(mot.step), PinSpec.parse(mot.dir), setup,
-                                    PinSpec.parse(mot.uart) if tmc else None))  # fmt: skip
-        endstops.append(EndstopLine(i, name, PinSpec.parse("^" + b.inputs[i]), i))
-        digital.append(DigitalLine(i, f"{name}_enable", PinSpec.parse(mot.enable)))
-    digital.append(DigitalLine(len(names), "bed_ready", PinSpec.parse(b.gpio[0]), 1.0))
-    digital.append(DigitalLine(len(names) + 1, "permit", PinSpec.parse(b.gpio[2]), 1.0))
-    pwm, analog = [], []
-    for i, h in enumerate(m.heaters):
-        pwm.append(PwmLine(i, h.name, PinSpec.parse(b.heaters[h.output])))
-    for h in m.heaters:
-        if h.sensor:
-            analog.append(AnalogLine(len(analog), h.name, PinSpec.parse(b.temps[h.sensor])))
-    if m.chamber_sensor:
-        analog.append(AnalogLine(len(analog), "chamber", PinSpec.parse(b.temps[m.chamber_sensor])))
+    bm = board_map or BoardMap.for_profile(m)
+    if bm.board != "octopus-v1.1":
+        raise KlipperError(f"only the BTT Octopus V1.1 is set up for stock Klipper here, not {bm.board}")
+    currents = {bm.build_stepper: m.build.current, bm.feed_stepper: m.feed.current}
+    usteps = {bm.build_stepper: m.build.microsteps, bm.feed_stepper: m.feed.microsteps}
+    for oid in bm.recoater_steppers:
+        currents[oid], usteps[oid] = m.recoater.current, m.recoater.microsteps
+    steppers = []
+    for w in bm.wires_of("stepper"):
+        setup = TmcSetup(currents[w.oid], usteps[w.oid]) if tmc else None
+        steppers.append(StepperLine(w.oid, w.name, PinSpec.parse(w.pin), PinSpec.parse(w.dir_pin), setup,
+                                    PinSpec.parse(w.uart_pin) if tmc else None))  # fmt: skip
+    endstops = [EndstopLine(w.oid, w.name, PinSpec.parse(w.pin), w.stepper_oid) for w in bm.wires_of("endstop")]
+    endstops += [EndstopLine(w.oid, w.name, PinSpec.parse(w.pin), None) for w in bm.wires_of("input")]
+    pwm = [PwmLine(w.oid, w.name, PinSpec.parse(w.pin)) for w in bm.wires_of("heater")]
+    analog = [AnalogLine(w.oid, w.name, PinSpec.parse(w.pin)) for w in bm.wires_of("thermistor")]
+    digital = [DigitalLine(w.oid, w.name, PinSpec.parse(w.pin), w.deadman_s) for w in bm.wires_of("output")]
     return MotionLayout(tuple(steppers), tuple(endstops), tuple(pwm), tuple(analog), tuple(digital))
 
 
@@ -1612,7 +1697,29 @@ class _Homing:
     rest_ticks: int
     expire_ticks: int
     active: bool = True
-    triggered: bool = False
+    triggered: bool = False  # the trsync fired on the switch: the exact time comes with endstop_state
+    past_end_at: float | None = None  # host time the "move is over" trigger went out (the session's)
+
+
+@dataclass
+class _Buttons:
+    """One Klipper buttons object: up to 8 safety inputs, in ``pos`` order."""
+
+    koid: int
+    lines: tuple[EndstopLine, ...]
+    invert: int  # bit i set: input i is active low ("!" pin)
+    raw: int | None = None  # pin levels the board last reported; None = not known yet
+    ack: int = 0  # reports acknowledged since the last buttons_query (not wrapped)
+    seed: int = 0  # the state the last buttons_query seeded the board with
+    clock: int = 0  # 64-bit clock that buttons_query starts sampling at
+    query_ticket: int | None = None  # the link ticket of that buttons_query, until a report sent after it arrives
+    awaiting: bool = False  # a buttons_query is out and no report after it has been taken yet
+    report_all: bool = False  # the next report goes to the service for every input, changed or not
+    want: bool = False  # a fresh read is due (the board's 8-slot report queue may have overflowed)
+
+    @property
+    def mask(self) -> int:
+        return (1 << len(self.lines)) - 1
 
 
 @dataclass
@@ -1632,8 +1739,23 @@ class KlipperMotionAdapter:
     anything the layout needs. ``build_config(tenth_config)`` takes Tenth's config messages (``config_stepper``,
     ``config_pwm``, ``config_analog_in``, ``config_digital_out``) and returns the Klipper configuration with its
     CRC. ``translate(name, fields)`` turns one runtime MOTION message into Klipper commands; ``handle(name, fields)``
-    turns one board message into MOTION responses plus any replies the board needs (homing keep-alive).
-    ``widen`` (a callable 32->64 clock) must be set before handling clocked responses or timed sends.
+    turns one board message into MOTION responses plus any replies the board needs (homing keep-alive, buttons acks).
+    ``widen`` (a callable 32->64 clock) must be set before handling clocked responses or timed sends; ``now`` (the
+    estimated 64-bit board clock) is used for slot accounting, buttons queries and the time stamp of input reports.
+
+    Host interlocks (stock Klipper has no bed-ready rule of its own; see docs/notes/machine-safety.md). ``translate``
+    raises KlipperError, and sends nothing, for:
+
+    - ``set_digital_out`` turning bed-ready on while any stepper has steps at or after that clock, while a homing is
+      running, or before the board confirmed that every stepper's queue drained (``pending``, see below);
+    - ``queue_step`` while bed-ready is (scheduled) on, or a move whose first step comes before bed-ready's last
+      scheduled change.
+
+    Drain: every stepper sent steps (or a homing) is ``pending`` until ``drain_reply`` gets a ``stepper_get_position``
+    answer that the session asked for after that stepper's last step clock, and the count equals what was sent
+    (after a homing, which stops wherever the switch is, the board's count is taken as it is). ``moves_done`` reports
+    MOTION ``moves_done`` once nothing is pending. A count that disagrees is a ``drain_failed`` stepper: it never
+    drains, so bed-ready stays refused and the service's move wait runs out.
     """
 
     def __init__(self, kd: KlipperDictionary, layout: MotionLayout, *, hz: int = MOTION_HZ):
@@ -1648,14 +1770,22 @@ class KlipperMotionAdapter:
         self.adc_batched = "bytes_per_report" in kd.commands["query_analog_in"].signature
         self.widen: Callable[[int], int] = lambda c: c
         self.move_queue: MoveQueue | None = None
-        self.now: Callable[[], int] | None = None  # estimated 64-bit board clock now, for slot accounting
+        self.now: Callable[[], int] | None = None  # estimated 64-bit board clock now
         self._assign_oids()
         self._invert: dict[int, int] = {}
         self._outs: dict[tuple[str, int], _Out] = {}
         self._analog: dict[int, dict] = {}  # koid -> {tenth_oid, rest_ticks, scale}
         self._homing: dict[int, _Homing] = {}  # trsync koid -> homing
         self._step_clock: dict[int, int] = {}  # tenth stepper oid -> 64-bit clock of its last step
+        self._dir: dict[int, int] = {}  # tenth stepper oid -> Tenth direction of its next steps (+1 / -1)
+        self._expected: dict[int, int | None] = {s.tenth_oid: None for s in layout.steppers}
+        self._gen: dict[int, int] = {s.tenth_oid: 0 for s in layout.steppers}
+        self.pending: set[int] = set()
+        self.drain_failed: dict[int, str] = {}
         self._drain_reported = True
+        self.local: list[tuple[str, dict]] = []  # MOTION responses made here (inputs answered from the last report)
+        self.shutdown_text: str | None = None
+        self._bed_ready = next((d.tenth_oid for d in layout.digital if d.name == layout.bed_ready), None)
 
     # -- oids -------------------------------------------------------------------------------------------------------
 
@@ -1668,10 +1798,11 @@ class KlipperMotionAdapter:
         self.k_pwm: dict[int, int] = {}
         self.k_analog: dict[int, int] = {}
         self.k_digital: dict[int, int] = {}
+        homing = [e for e in self.layout.endstops if e.homing]
         for table, lines in (
             (self.k_stepper, self.layout.steppers),
-            (self.k_endstop, self.layout.endstops),
-            (self.k_trsync, self.layout.endstops),
+            (self.k_endstop, homing),
+            (self.k_trsync, homing),
             (self.k_tmc, [s for s in self.layout.steppers if s.tmc]),
             (self.k_analog, self.layout.analog),
             (self.k_pwm, self.layout.pwm),
@@ -1680,6 +1811,16 @@ class KlipperMotionAdapter:
             for ln in lines:
                 table[ln.tenth_oid] = n
                 n += 1
+        inputs = [e for e in self.layout.endstops if not e.homing]
+        self.buttons: list[_Buttons] = []
+        self.k_button: dict[int, tuple[_Buttons, int]] = {}  # tenth input oid -> (its buttons object, bit)
+        for i in range(0, len(inputs), 8):  # the firmware's limit: "Max of 8 buttons" per object
+            lines = tuple(inputs[i : i + 8])
+            g = _Buttons(n, lines, sum(1 << b for b, e in enumerate(lines) if e.pin.invert))
+            self.buttons.append(g)
+            for b, e in enumerate(lines):
+                self.k_button[e.tenth_oid] = (g, b)
+            n += 1
         if n > 255:
             raise KlipperError("more than 255 objects: allocate_oids count is a %c")
         self.oid_count = n
@@ -1694,6 +1835,12 @@ class KlipperMotionAdapter:
 
     def _ticks(self, seconds: float) -> int:
         return max(1, int(round(seconds * self.hz)))
+
+    def _clock_now(self) -> int:
+        return self.now() if self.now is not None else 0
+
+    def button_group(self, koid: int) -> _Buttons | None:
+        return next((g for g in self.buttons if g.koid == koid), None)
 
     # -- configuration ----------------------------------------------------------------------------------------------
 
@@ -1727,9 +1874,13 @@ class KlipperMotionAdapter:
                          "dir_pin": s.dir.name, "invert_step": 0,
                          "step_pulse_ticks": self._ticks(self.layout.step_pulse_s)}))  # fmt: skip
         for e in self.layout.endstops:
+            if not e.homing:
+                continue
             cmds.append(("config_endstop", {"oid": self.k_endstop[e.tenth_oid], "pin": e.pin.name,
                                             "pull_up": int(e.pin.pull_up)}))  # fmt: skip
             cmds.append(("config_trsync", {"oid": self.k_trsync[e.tenth_oid]}))
+        for g in self.buttons:
+            cmds.append(("config_buttons", {"oid": g.koid, "button_count": len(g.lines)}))
         bit_time = self._ticks(1.0 / TMC_BAUD)
         for s in self.layout.steppers:
             if s.tmc:
@@ -1801,7 +1952,9 @@ class KlipperMotionAdapter:
         return int(round(v16 * self.pwm_max / 65535))
 
     def init_commands(self, start_clock64: int, tmc: bool = False) -> list[tuple[str, dict]]:
-        """After finalize: start the ADC reports at ``start_clock64`` (staggered so reports don't bunch up)."""
+        """After finalize: start the ADC reports at ``start_clock64`` (staggered so reports don't bunch up), then
+        add every safety input to its buttons object and start each object sampling (as Klipper's own host does,
+        ``buttons_add`` and ``buttons_query`` come after the configuration and are not part of its CRC)."""
         out = []
         sample = self._ticks(self.layout.adc_sample_s)
         for i, (koid, a) in enumerate(sorted(self._analog.items())):
@@ -1812,7 +1965,33 @@ class KlipperMotionAdapter:
             if self.adc_batched:
                 fields["bytes_per_report"] = 2  # one reading per report, like Tenth's analog_in_state
             out.append(("query_analog_in", fields))
+        rest = self._ticks(self.layout.buttons_rest_s)
+        for i, g in enumerate(self.buttons):
+            for pos, e in enumerate(g.lines):
+                out.append(
+                    ("buttons_add", {"oid": g.koid, "pos": pos, "pin": e.pin.name, "pull_up": int(e.pin.pull_up)})
+                )
+            g.raw = None
+            out.append(self.buttons_query(g, start_clock64 + i * rest // 2 + 1))
         return out
+
+    def buttons_query(self, g: _Buttons, clock64: int, *, retry: bool = False) -> tuple[str, dict]:
+        """``buttons_query`` that makes the board report every input of ``g`` soon. The board reports once its pins
+        differ from the seed in any bit, and a report carries every bit, so the seed is the opposite of what the
+        host believes; with nothing known yet, the raw levels of every line reading 0 (not OK), so a machine whose
+        lines mostly read OK reports at once. On ``retry`` (no report came) it is the opposite of the last seed,
+        which then differs from the real pins in every bit. The board restarts its report count at 0."""
+        if retry:
+            seed = ~g.seed & g.mask
+        elif g.raw is not None:
+            seed = ~g.raw & g.mask
+        else:
+            seed = g.invert & g.mask
+        g.seed, g.ack, g.clock, g.query_ticket = seed, 0, int(clock64), None
+        g.awaiting, g.report_all, g.want = True, True, False
+        return ("buttons_query", {"oid": g.koid, "clock": int(clock64) & MASK32,
+                                  "rest_ticks": self._ticks(self.layout.buttons_rest_s),
+                                  "retransmit_count": self.layout.buttons_retransmit, "invert": seed})  # fmt: skip
 
     def tmc_commands(self) -> list[tuple[int, list[tuple[str, dict]]]]:
         """Per TMC stepper: (tenth oid, [read IFCNT, three register writes, read IFCNT]). The session checks that
@@ -1837,7 +2016,8 @@ class KlipperMotionAdapter:
     # -- MOTION -> Klipper ------------------------------------------------------------------------------------------
 
     def translate(self, name: str, fields: Mapping | None = None) -> list[tuple[str, dict]]:
-        """One runtime MOTION message as the board's Klipper commands (names and fields; encode with ``kd``)."""
+        """One runtime MOTION message as the board's Klipper commands (names and fields; encode with ``kd``).
+        Refused commands (the interlocks in the class docstring) raise KlipperError and change nothing."""
         f = dict(fields or {})
         if name.startswith("config_"):
             raise KlipperError(f"{name} goes through build_config(), before finalize_config")
@@ -1855,6 +2035,7 @@ class KlipperMotionAdapter:
                 raise KlipperError(f"{name}: no stepper with Tenth oid {oid}")
             koid = self.k_stepper[oid]
             if name == "set_next_step_dir":
+                self._dir[oid] = 1 if int(f["dir"]) & 1 else -1
                 return [("set_next_step_dir", {"oid": koid, "dir": (int(f["dir"]) & 1) ^ self._invert[oid]})]
             if name == "reset_step_clock":
                 self._step_clock[oid] = self.widen(int(f["clock"]))
@@ -1864,27 +2045,86 @@ class KlipperMotionAdapter:
             interval, count, add = int(f["interval"]), int(f["count"]), int(f["add"])
             if count <= 0:
                 raise KlipperError("queue_step count must be at least 1 (the firmware shuts down on 0)")
+            self._check_move(oid, interval)
             if oid in self._step_clock:
                 last = self._step_clock[oid] + count * interval + add * (count * (count - 1) // 2)
-                self._step_clock[oid] = last
                 self._take_slot(last)
-                self._drain_reported = False
+                self._step_clock[oid] = last
+            self._note_steps(oid, self._dir.get(oid, 1) * count)
             return [("queue_step", {"oid": koid, "interval": interval, "count": count, "add": add})]
         if name == "endstop_home":
             return self._home(f)
         if name == "set_pwm":
-            return [self._schedule(("pwm", int(f["oid"])), int(f["clock"]), int(f["value"]))]
+            cmd = self._schedule(("pwm", int(f["oid"])), int(f["clock"]), int(f["value"]))
+            return [] if cmd is None else [cmd]
         if name == "set_digital_out":
-            return [self._schedule(("digital", int(f["oid"])), int(f["clock"]), int(f["value"]) & 1)]
+            oid, value = int(f["oid"]), int(f["value"]) & 1
+            if oid == self._bed_ready and value:
+                self._check_bed_ready_on(self.widen(int(f["clock"])))
+            cmd = self._schedule(("digital", oid), int(f["clock"]), value)
+            return [] if cmd is None else [cmd]
         raise KlipperError(f"no Klipper translation for MOTION message {name!r}")
 
-    def moves_done(self, now64: int) -> list[tuple[str, dict]]:
-        """MOTION ``moves_done``, made on the host: Klipper's firmware sends nothing when a step queue empties, but
-        the host knows each stepper's last step clock. Returns one message once every queued step is past."""
-        if self._drain_reported or not self._step_clock:
+    # -- host interlocks and drain bookkeeping ----------------------------------------------------------------------
+
+    def _check_move(self, oid: int, interval: int) -> None:
+        if self._bed_ready is None:
+            return
+        o = self._outs.get(("digital", self._bed_ready))
+        if o is None:
+            return
+        name = self._line("stepper", oid).name
+        if o.value:
+            raise KlipperError(f"refused: a {name} move while bed-ready is on (turn bed-ready off first)")
+        first = self._step_clock[oid] + interval if oid in self._step_clock else None
+        if first is not None and o.last_clock is not None and first <= o.last_clock:
+            raise KlipperError(f"refused: a {name} move that starts before bed-ready's last change")
+
+    def _check_bed_ready_on(self, clock64: int) -> None:
+        names = lambda oids: ", ".join(self._line("stepper", o).name for o in sorted(oids))  # noqa: E731
+        busy = [o for o, c in self._step_clock.items() if c >= clock64]
+        if busy:
+            raise KlipperError(f"refused: bed-ready on while {names(busy)} still has steps queued")
+        if any(h.active for h in self._homing.values()):
+            raise KlipperError("refused: bed-ready on during homing")
+        if self.drain_failed:
+            raise KlipperError(f"refused: bed-ready on: {names(self.drain_failed)} didn't end where it was sent")
+        if self.pending:
+            raise KlipperError(f"refused: bed-ready on before the board confirmed {names(self.pending)} finished")
+
+    def _note_steps(self, oid: int, delta: int | None) -> None:
+        exp = self._expected.get(oid)
+        self._expected[oid] = None if exp is None or delta is None else exp + delta
+        self._gen[oid] = self._gen.get(oid, 0) + 1
+        self.pending.add(oid)
+        self._drain_reported = False
+
+    def drain_reply(self, oid: int, pos: int, gen: int) -> list[str]:
+        """A ``stepper_get_position`` answer (Tenth direction) to a query sent after the stepper's last step clock,
+        when the stepper's step generation was ``gen``. Returns log lines."""
+        if gen != self._gen.get(oid) or oid not in self.pending:
+            return []  # steps were sent after that query: the next query decides
+        exp = self._expected.get(oid)
+        if exp is not None and exp != pos:
+            name = self._line("stepper", oid).name
+            self.drain_failed[oid] = f"{name} is at {pos} steps on the board, {exp} were sent"
+            self.pending.discard(oid)
+            return [f"motion board: {self.drain_failed[oid]}"]
+        self._expected[oid] = pos  # after a homing the board's count is where the switch stopped it
+        self.pending.discard(oid)
+        return []
+
+    def drain_due(self, oid: int) -> int | None:
+        """64-bit clock after which a drain query for ``oid`` may be sent (None: no clock known, any time)."""
+        return self._step_clock.get(oid)
+
+    def moves_done(self, now64: int | None = None) -> list[tuple[str, dict]]:
+        """MOTION ``moves_done``, once every stepper sent steps has been confirmed drained by the board (Klipper's
+        firmware sends nothing when a queue empties). Once per batch of moves."""
+        if self._drain_reported or self.pending or self.drain_failed:
             return []
-        last = max(self._step_clock.values())
-        if last > now64:
+        last = max(self._step_clock.values(), default=0)
+        if now64 is not None and last > now64:
             return []
         self._drain_reported = True
         return [("moves_done", {"clock": last & MASK32})]
@@ -1893,16 +2133,20 @@ class KlipperMotionAdapter:
         if self.move_queue is not None and self.now is not None:
             self.move_queue.take(free_clock64, self.now())
 
-    def _schedule(self, key: tuple[str, int], clock32: int, value: int) -> tuple[str, dict]:
+    def _schedule(self, key: tuple[str, int], clock32: int, value: int) -> tuple[str, dict] | None:
+        """One output change; None for an exact repeat (same value, same clock: nothing to send)."""
         out = self._outs.get(key)
         if out is None:
             raise KlipperError(f"no {key[0]} output with Tenth oid {key[1]} configured")
         clock64 = self.widen(clock32)
         if out.last_clock is not None and clock64 <= out.last_clock:
+            if clock64 == out.last_clock and value == out.value:
+                return None
             raise KlipperError(f"{key[0]} oid {key[1]}: changes must be scheduled in time order")
-        out.value, out.last_clock = value, clock64
+        cmd = self._out_cmd(out, clock64, value)
         self._take_slot(clock64)
-        return self._out_cmd(out, clock64, value)
+        out.value, out.last_clock = value, clock64
+        return cmd
 
     def _out_cmd(self, out: _Out, clock64: int, value: int) -> tuple[str, dict]:
         clock = clock64 & MASK32
@@ -1936,27 +2180,22 @@ class KlipperMotionAdapter:
     def _home(self, f: Mapping) -> list[tuple[str, dict]]:
         oid = int(f["oid"])
         e = self._line("endstop", oid)
+        if not e.homing:
+            if int(f["sample_count"]) != 0:
+                raise KlipperError(f"{e.name} is a safety input, not a homing switch")
+            return self._read_input(e)
         koid, tr = self.k_endstop[oid], self.k_trsync[oid]
-        if int(f["sample_count"]) == 0:
+        if int(f["sample_count"]) == 0:  # stop any homing on this switch, and read the pin now
             h = self._homing.get(tr)
-            if h is not None:
+            out = []
+            if h is not None and h.active:
                 h.active = False
-            return [
-                ("trsync_trigger", {"oid": tr, "reason": REASON_HOST_REQUEST}),
-                (
-                    "endstop_home",
-                    {
-                        "oid": koid,
-                        "clock": 0,
-                        "sample_ticks": 0,
-                        "sample_count": 0,
-                        "rest_ticks": 0,
-                        "pin_value": 0,
-                        "trsync_oid": tr,
-                        "trigger_reason": 0,
-                    },
-                ),  # fmt: skip
-            ]
+                out += [
+                    ("trsync_trigger", {"oid": tr, "reason": REASON_HOST_REQUEST}),
+                    ("endstop_home", {"oid": koid, "clock": 0, "sample_ticks": 0, "sample_count": 0, "rest_ticks": 0,
+                                      "pin_value": 0, "trsync_oid": tr, "trigger_reason": 0}),
+                ]  # fmt: skip
+            return out + [("endstop_query_state", {"oid": koid})]
         if int(f["stepper_oid"]) != e.stepper_oid:
             raise KlipperError(f"endstop {e.name} is wired to stop stepper {e.stepper_oid}, not {f['stepper_oid']}")
         clock32 = int(f["clock"]) & MASK32
@@ -1965,6 +2204,8 @@ class KlipperMotionAdapter:
         expire = self._ticks(self.layout.trsync_expire_s)
         report = self._ticks(self.layout.trsync_report_s)
         self._homing[tr] = _Homing(e, koid, tr, rest, expire)
+        self.drain_failed.pop(e.stepper_oid, None)  # homing finds the position again
+        self._note_steps(e.stepper_oid, None)  # it stops wherever the switch is: the board's count decides
         return [
             (
                 "trsync_start",
@@ -1986,6 +2227,21 @@ class KlipperMotionAdapter:
                 },
             ),  # fmt: skip
         ]
+
+    def _read_input(self, e: EndstopLine) -> list[tuple[str, dict]]:
+        """A safety input "read it now": answered from the board's last buttons report when that is known and no
+        report may have been lost; otherwise a ``buttons_query`` that makes the board report again."""
+        g, bit = self.k_button[e.tenth_oid]
+        if g.awaiting:
+            g.report_all = True
+            return []  # a query is out: its report answers this too
+        if g.raw is not None and not g.want:
+            v = ((g.raw >> bit) & 1) ^ ((g.invert >> bit) & 1)
+            self.local.append(
+                ("endstop_state", {"oid": e.tenth_oid, "triggered": v, "clock": self._clock_now() & MASK32})
+            )
+            return []
+        return [self.buttons_query(g, self._clock_now() + self._ticks(self.layout.buttons_lead_s))]
 
     # -- Klipper -> MOTION ------------------------------------------------------------------------------------------
 
@@ -2019,26 +2275,88 @@ class KlipperMotionAdapter:
             koid = int(f["oid"])
             h = next((h for h in self._homing.values() if h.koid == koid), None)
             if h is not None and h.triggered:
-                clock = (int(f["next_clock"]) - h.rest_ticks) & MASK32
-                r.motion.append(("endstop_state", {"oid": h.endstop.tenth_oid, "triggered": 1, "clock": clock}))
-                h.triggered = False
+                self.homing_time(f, r)
             else:
-                e = self._tenth("endstop", koid)
-                line = self._line("endstop", e)
-                pin = int(f["pin_value"]) ^ int(line.pin.invert)
-                r.motion.append(("endstop_state", {"oid": e, "triggered": pin, "clock": int(f["next_clock"])}))
+                self.pin_report(f, r)
+        elif name == "buttons_state":
+            self._buttons(f, r)
         elif name in ("shutdown", "is_shutdown"):
             text = f["static_string_id"]
             text = text if isinstance(text, str) else f"shutdown string {text}"
-            code = SHUTDOWN_REASONS.get(text, 255)
-            r.motion.append(("shutdown", {"clock": int(f.get("clock", 0)), "reason": code}))
+            self.shutdown_text = self.shutdown_text or text
+            r.motion.append(("shutdown", {"clock": int(f.get("clock", 0)), "reason": int(shutdown_reason(text))}))
             r.events.append(f"motion board shutdown: {text}")
             for h in self._homing.values():
                 h.active = False
             self._step_clock.clear()  # every queue is gone; the next plan must reset its step clock
+            for oid in self._expected:
+                self._expected[oid] = None
         else:
             r.events.append(f"{name} {dict(f)}")
         return r
+
+    def homing_time(self, f: Mapping, r: Translated) -> None:
+        """``endstop_state`` answering the query sent when a homing trsync fired: the switch's trigger time."""
+        koid = int(f["oid"])
+        h = next((h for h in self._homing.values() if h.koid == koid), None)
+        if h is None or not h.triggered:
+            self.pin_report(f, r)
+            return
+        clock = (int(f["next_clock"]) - h.rest_ticks) & MASK32
+        if self.now is not None:
+            # The host reads this 32-bit time as the one nearest now. A trigger can't be in the future, and one
+            # heard of more than half a wrap (about 12 s) late can't be told apart: then say the oldest time the
+            # field carries. The service uses it only as "later moves start after", which stays true.
+            now64 = self._clock_now()
+            t64 = self.widen(clock)
+            if t64 > now64:
+                t64 -= 1 << 32
+            if now64 - t64 >= HALF32:
+                r.events.append(f"homing {h.endstop.name}: trigger heard of more than half a clock wrap late")
+                t64 = now64 - HALF32 + 1
+            clock = t64 & MASK32
+        r.motion.append(("endstop_state", {"oid": h.endstop.tenth_oid, "triggered": 1, "clock": clock}))
+        h.triggered = False
+
+    def pin_report(self, f: Mapping, r: Translated) -> None:
+        """``endstop_state`` answering ``endstop_query_state``: a fresh read of the pin (Klipper's endstop.c reads
+        it when asked), stamped with the estimated board clock at receipt."""
+        e = self._tenth("endstop", int(f["oid"]))
+        line = self._line("endstop", e)
+        pin = int(f["pin_value"]) ^ int(line.pin.invert)
+        clock = self._clock_now() if self.now is not None else int(f["next_clock"])
+        r.motion.append(("endstop_state", {"oid": e, "triggered": pin, "clock": clock & MASK32}))
+
+    def _buttons(self, f: Mapping, r: Translated) -> None:
+        """``buttons_state``, the way Klipper's host reads it (klippy/extras/buttons.py): widen the board's 8-bit
+        ack count, take only the states not acknowledged yet, ack them, and report each input that changed."""
+        g = self.button_group(int(f["oid"]))
+        if g is None:
+            r.events.append(f"buttons_state for unknown oid {f['oid']}")
+            return
+        diff = (int(f["ack_count"]) - g.ack) & 0xFF
+        diff -= (diff & 0x80) << 1
+        state = bytes(f["state"])
+        new_count = g.ack + diff + len(state) - g.ack
+        if new_count <= 0:
+            return  # a resend of states already taken
+        new = state[-new_count:]
+        r.replies.append(("buttons_ack", {"oid": g.koid, "count": min(new_count, 255)}))
+        g.ack += new_count
+        g.awaiting = False
+        now = self._clock_now() & MASK32
+        for byte in new:
+            raw = byte & g.mask
+            for bit, line in enumerate(g.lines):
+                v = ((raw >> bit) & 1) ^ ((g.invert >> bit) & 1)
+                was = None if g.raw is None else ((g.raw >> bit) & 1) ^ ((g.invert >> bit) & 1)
+                if g.report_all or v != was:
+                    r.motion.append(("endstop_state", {"oid": line.tenth_oid, "triggered": v, "clock": now}))
+            g.report_all = False
+            g.raw = raw
+        if len(state) >= 8:  # the board's queue holds 8 reports: a later change may not have fitted
+            g.want = True
+            r.events.append(f"buttons {g.koid}: a full report queue; reading the inputs again")
 
     def _tenth(self, kind: str, koid: int) -> int:
         table = {"stepper": self.k_stepper, "endstop": self.k_endstop}[kind]
@@ -2052,29 +2370,33 @@ class KlipperMotionAdapter:
         if h is None:
             r.events.append(f"trsync_state for oid {f['oid']} with no homing")
             return
-        clock64 = self.widen(int(f["clock"]))
+        # clock 0: the answer to trsync_trigger, which carries no time (Klipper's trsync.c); use the time now
+        clock64 = self._clock_now() if int(f["clock"]) == 0 else self.widen(int(f["clock"]))
         if int(f["can_trigger"]):
             if h.active:  # renew the deadman; if the host stops doing this, the board stops the stepper itself
                 r.replies.append(
                     ("trsync_set_timeout", {"oid": h.trsync, "clock": (clock64 + h.expire_ticks) & MASK32})
                 )
             return
-        if not h.active and int(f["trigger_reason"]) == REASON_HOST_REQUEST:
-            return
+        if not h.active:
+            return  # already handled, or stopped by the host
         h.active = False
         reason = int(f["trigger_reason"])
         so = h.endstop.stepper_oid
         if so in self._step_clock:  # the board dropped the rest of that stepper's queue
             self._step_clock[so] = min(self._step_clock[so], clock64)
-        r.replies.append(("endstop_query_state", {"oid": h.koid}))
+        # as Klipper's host ends a homing: stop the trsync (its report timer runs on after firing), stop the
+        # endstop, then read the endstop's wake time for the trigger time. The trsync_trigger answer is ignored.
+        r.replies.append(("trsync_trigger", {"oid": h.trsync, "reason": REASON_HOST_REQUEST}))
         r.replies.append(("endstop_home", {"oid": h.koid, "clock": 0, "sample_ticks": 0, "sample_count": 0,
                                           "rest_ticks": 0, "pin_value": 0, "trsync_oid": h.trsync,
                                           "trigger_reason": 0}))  # fmt: skip
         if reason == REASON_ENDSTOP_HIT:
             h.triggered = True  # the exact time comes with endstop_state
+            r.replies.append(("endstop_query_state", {"oid": h.koid}))
         else:
             why = {
-                REASON_COMMS_TIMEOUT: "the host stopped renewing the homing deadman",
+                REASON_COMMS_TIMEOUT: "its deadman ran out (the board's reports or the host's renewals were lost or late)",
                 REASON_PAST_END_TIME: "the move ended before the switch",
             }.get(reason, f"reason {reason}")
             r.events.append(f"homing {h.endstop.name} stopped without a trigger: {why}")
@@ -2138,6 +2460,23 @@ class _Request:
     sent: int = 0  # times it went out (each is delivered: host->board is reliable)
 
 
+@dataclass
+class _Query:
+    """A runtime command whose answer may be lost on the way back (board->host isn't resent): asked again until
+    the reply tagged with its block's number arrives (see ``KlipperHostLink``)."""
+
+    name: str
+    fields: dict
+    reply: str  # "stepper_position" or "endstop_state"
+    koid: int
+    purpose: str  # "service" (forward), "drain" (check the count), "homing" (trigger time), "pin" (a fresh read)
+    ticket: int = 0
+    sent_at: float = 0.0
+    gen: int = 0  # drain: the stepper's step generation when it was asked
+    oid: int = -1  # Tenth oid (drain)
+    tries: int = 0
+
+
 class MotionBoardSession:
     """Connect to a stock-Klipper motion board and keep it running. One thread; call ``poll(now)`` every few ms and
     ``receive(data, now)`` with bytes from the USB serial port; bytes to the board go to ``write``.
@@ -2152,6 +2491,11 @@ class MotionBoardSession:
     Only one ``get_clock`` is out at a time, and a sample whose block was resent is not used. The session owns
     clock sync: a MOTION ``get_clock`` is answered at once from the estimate, and a MOTION ``heartbeat`` sends only
     the output refreshes (send heartbeats more often than the shortest output deadman, 1 s in the default layout).
+
+    Because the board never resends its own messages, the session also asks again for anything whose answer is
+    lost: position and pin queries (until the reply from that very block arrives), the end of a homing move that
+    missed its switch (``trsync_trigger`` with "past end time", which the firmware always answers), a safety-input
+    read that got no report (the opposite seed), and the drain check described on ``KlipperMotionAdapter``.
     """
 
     QUIET = frozenset({"stats", "config", "uptime", "identify_response", "tmcuart_response", "starting", "clock"})
@@ -2170,6 +2514,9 @@ class MotionBoardSession:
         tmc_setup: bool = True,
         link_window: int = 12,
         min_lead_s: float = 0.025,
+        drain_margin_s: float = 0.002,
+        query_timeout_s: float = 0.25,
+        max_requeries: int = 40,
     ):
         self.layout = layout
         self.tenth_config = list(tenth_config)
@@ -2180,6 +2527,9 @@ class MotionBoardSession:
         self.adc_start_s = adc_start_s
         self.tmc_setup = tmc_setup
         self.min_lead_s = min_lead_s
+        self.drain_margin_s = drain_margin_s
+        self.query_timeout_s = query_timeout_s
+        self.max_requeries = max_requeries
         self.link = KlipperHostLink(write, window=link_window)
         self.clock = ClockEstimator(hz)
         self.widener = ClockWidener()
@@ -2193,6 +2543,8 @@ class MotionBoardSession:
         self.reconfigured = False
         self.motion: list[tuple[str, dict]] = []
         self.events: list[str] = []
+        self.queries: list[_Query] = []
+        self.requeries = 0  # queries asked again because their answer was lost
         self._now = 0.0
         self._pending: _Request | None = None
         self._pending_deadline = 0.0
@@ -2222,7 +2574,7 @@ class MotionBoardSession:
                 return
             self._poll_clock()
             if self.state == "ready" and self.adapter is not None and self.clock.samples:
-                self.motion.extend(self.adapter.moves_done(self.clock_now()))
+                self._poll_ready()
             if self._waiting == "wait_clock":
                 if self.clock.ready:
                     self._advance(None)
@@ -2242,8 +2594,10 @@ class MotionBoardSession:
         if self.state == "error":
             return
         try:
-            for name, f in self.link.receive(data, self._now):
-                self._on_message(name, f)
+            for tag, name, f in self.link.receive_tagged(data, self._now):
+                self._on_message(tag, name, f)
+            if self.queries:
+                self._lost_queries()
             if self.state == "link" and self.link.synced:
                 self._advance(None)
         except Exception as exc:
@@ -2254,23 +2608,125 @@ class MotionBoardSession:
         self.error = exc
         self.events.append(f"motion board session stopped: {exc}")
 
+    def next_time(self) -> float:
+        """When this session next needs a ``poll`` (host time); ``math.inf`` once stopped."""
+        if self.state == "error":
+            return math.inf
+        now = self._now
+        if not self._started or self.state != "ready":
+            return now + 0.002  # connecting: requests, probes and fast clock samples
+        cands = [self._next_clock_at]
+        if self._clock_req is not None:
+            cands.append(self._clock_req[1])
+        if self.link.in_flight or self.link.queued:
+            cands.append(now + 0.005)
+        ad = self.adapter
+        if self.queries:
+            cands.append(min(q.sent_at for q in self.queries) + self.query_timeout_s)
+        if ad is not None and self.clock.samples:
+            margin = self._drain_margin()
+            for oid in ad.pending:
+                due = ad.drain_due(oid)
+                cands.append(now if due is None else self.clock.time_at(due + margin))
+            for h in ad._homing.values():
+                if h.active:
+                    due = ad.drain_due(h.endstop.stepper_oid)
+                    if h.past_end_at is not None:
+                        cands.append(h.past_end_at + self.query_timeout_s)
+                    elif due is not None:
+                        cands.append(self.clock.time_at(due + margin))
+            for g in ad.buttons:
+                if g.want:
+                    cands.append(now)
+                elif g.awaiting:
+                    cands.append(self._button_deadline(g))
+            if ad.local:
+                cands.append(now)
+        return max(min(cands), now)
+
     # -- messages ---------------------------------------------------------------------------------------------------
 
-    def _on_message(self, name: str, f: dict) -> None:
+    def _on_message(self, tag: int | None, name: str, f: dict) -> None:
         if name == "clock":
             self._on_clock(f)
         if self.state == "ready" and self.adapter is not None and name not in self.QUIET:
-            r = self.adapter.handle(name, f)
-            self.motion.extend(r.motion)
-            self.events.extend(r.events)
-            for rn, rf in r.replies:
-                self.link.send(rn, **rf)
+            self._on_ready_message(tag, name, f)
         elif name in ("shutdown", "is_shutdown"):
             self.events.append(f"motion board is shut down: {f.get('static_string_id')}")
         req = self._pending
         if req is not None and name == req.reply and (req.match is None or req.match(f)):
             self._pending = None
             self._advance(f)
+
+    def _on_ready_message(self, tag: int | None, name: str, f: dict) -> None:
+        ad = self.adapter
+        assert ad is not None
+        r = Translated()
+        if name in ("stepper_position", "endstop_state"):
+            q = self._match_query(tag, name, int(f["oid"]))
+            if q is None:
+                if name == "endstop_state":
+                    return  # an answer to a query already given up on: its homing time or pin can't be trusted
+                r = ad.handle(name, f)  # a position from a query asked again: the service may still use it
+            elif q.purpose == "drain":
+                pos = int(f["pos"])
+                self.events.extend(ad.drain_reply(q.oid, -pos if ad._invert.get(q.oid) else pos, q.gen))
+                return
+            elif q.purpose == "homing":
+                ad.homing_time(f, r)
+            elif q.purpose == "pin":
+                ad.pin_report(f, r)
+            else:
+                r = ad.handle(name, f)
+        elif name == "buttons_state":
+            g = ad.button_group(int(f["oid"]))
+            if g is not None and g.query_ticket is not None:
+                qseq = self.link.ticket_seq(g.query_ticket)
+                if tag is None or qseq is None or tag <= qseq:
+                    return  # sent before the board took the last buttons_query: its counts are from before
+                g.query_ticket = None
+            r = ad.handle(name, f)
+        elif name == "trsync_state":
+            r = ad.handle(name, f)
+            for h in ad._homing.values():
+                if not h.active:
+                    h.past_end_at = None
+        else:
+            r = ad.handle(name, f)
+        self.motion.extend(r.motion)
+        self.events.extend(r.events)
+        self._send_cmds(r.replies)
+
+    def _match_query(self, tag: int | None, reply: str, koid: int) -> _Query | None:
+        """The query this reply answers: the oldest one for this object whose block is the one the reply came from."""
+        if tag is None:
+            return None
+        for q in self.queries:
+            if q.reply == reply and q.koid == koid and self.link.ticket_seq(q.ticket) == tag - 1:
+                self.queries.remove(q)
+                return q
+        return None
+
+    def _lost_queries(self) -> None:
+        """Ask again for every query whose block the board has finished (an empty block came back after it) with
+        no reply, and for any query older than ``query_timeout_s`` (a cautious backstop). Not once the board is
+        shut down (it answers everything with is_shutdown), and not more than ``max_requeries`` times each."""
+        if self.adapter is not None and self.adapter.shutdown_text is not None:
+            self.queries.clear()
+            return
+        done = self.link.ack_tag
+        for q in list(self.queries):
+            seq = self.link.ticket_seq(q.ticket)
+            if seq is not None and (seq < done or self._now - q.sent_at > self.query_timeout_s):
+                self.queries.remove(q)
+                if q.purpose == "drain" and (self.adapter is None or q.gen != self.adapter._gen.get(q.oid)):
+                    continue  # steps were sent since: a later drain query will be asked anyway
+                q.tries += 1
+                if q.tries > self.max_requeries:
+                    self.events.append(f"motion board never answered {q.name} {q.fields} ({q.tries} tries)")
+                    continue
+                self.requeries += 1
+                self._query(q)
 
     def _on_clock(self, f: dict) -> None:
         if self._clock_req is None:
@@ -2307,6 +2763,73 @@ class MotionBoardSession:
         self._waiting = self._flow.send(response)
         if isinstance(self._waiting, _Request):
             self._send_request(self._waiting)
+
+    # -- runtime bookkeeping ----------------------------------------------------------------------------------------
+
+    def _drain_margin(self) -> int:
+        return min(self.clock.uncertainty_ticks(), int(0.1 * self.hz)) + int(self.drain_margin_s * self.hz)
+
+    def _query(self, q: _Query) -> None:
+        q.ticket = self.link.send(q.name, **q.fields)
+        q.sent_at = self._now
+        self.queries.append(q)
+
+    def _send_cmds(self, cmds: Iterable[tuple[str, dict]], purpose: str = "service") -> None:
+        """Send Klipper commands, keeping track of the ones whose answers matter (see ``_Query``)."""
+        ad = self.adapter
+        for name, f in cmds:
+            if name == "stepper_get_position":
+                self._query(_Query(name, dict(f), "stepper_position", int(f["oid"]), purpose))
+            elif name == "endstop_query_state":
+                koid = int(f["oid"])
+                h = next((h for h in ad._homing.values() if h.koid == koid and h.triggered), None) if ad else None
+                self._query(_Query(name, dict(f), "endstop_state", koid, "homing" if h is not None else "pin"))
+            else:
+                ticket = self.link.send(name, **f)
+                if name == "buttons_query" and ad is not None:
+                    g = ad.button_group(int(f["oid"]))
+                    if g is not None:
+                        g.query_ticket = ticket
+
+    def _button_deadline(self, g: _Buttons) -> float:
+        rest = self.adapter._ticks(self.layout.buttons_rest_s)
+        return self.clock.time_at(g.clock + 3 * rest) + 0.1
+
+    def _poll_ready(self) -> None:
+        ad = self.adapter
+        assert ad is not None
+        if ad.local:
+            self.motion.extend(ad.local)
+            ad.local.clear()
+        if ad.shutdown_text is not None:
+            return  # the board answers nothing but is_shutdown now
+        now64 = self.clock_now()
+        margin = self._drain_margin()
+        # the drain check: once the board's clock is past a stepper's last step, ask where it is
+        asked = {q.oid for q in self.queries if q.purpose == "drain"}
+        homing = {h.endstop.stepper_oid for h in ad._homing.values() if h.active}
+        for oid in sorted(ad.pending - asked - homing):
+            due = ad.drain_due(oid)
+            if due is None or now64 > due + margin:
+                f = {"oid": ad.k_stepper[oid]}
+                self._query(_Query("stepper_get_position", f, "stepper_position", f["oid"], "drain", gen=ad._gen[oid],
+                                   oid=oid))  # fmt: skip
+        # a homing move that ended without its switch: tell the trsync, which answers with its state
+        for h in ad._homing.values():
+            if not h.active:
+                continue
+            due = ad.drain_due(h.endstop.stepper_oid)
+            late = h.past_end_at is not None and self._now - h.past_end_at > self.query_timeout_s
+            if (h.past_end_at is None and due is not None and now64 > due + margin) or late:
+                h.past_end_at = self._now
+                self.link.send("trsync_trigger", oid=h.trsync, reason=REASON_PAST_END_TIME)
+        # safety inputs: read again when a report may have been lost, or a read got no report
+        for g in ad.buttons:
+            if g.want or (g.awaiting and self._now > self._button_deadline(g)):
+                retry = g.awaiting and not g.want
+                self._send_cmds([ad.buttons_query(g, now64 + ad._ticks(self.layout.buttons_lead_s), retry=retry)])
+        self._lost_queries()
+        self.motion.extend(ad.moves_done())
 
     # -- the connect flow -------------------------------------------------------------------------------------------
 
@@ -2352,8 +2875,7 @@ class MotionBoardSession:
         yield "wait_clock"
         self.clock.check_rate()
         self.state = "init"
-        for name, f in self.adapter.init_commands(self.clock_now() + int(self.adc_start_s * self.hz)):
-            self.link.send(name, **f)
+        self._send_cmds(self.adapter.init_commands(self.clock_now() + int(self.adc_start_s * self.hz)))
         if self.tmc_setup:
             for oid, cmds in self.adapter.tmc_commands():
                 before = yield _Request(*cmds[0], "tmcuart_response", timeout_s=0.3)
@@ -2386,6 +2908,7 @@ class MotionBoardSession:
 
         A message with a clock must reach the board at least ``min_lead_s`` before it and within the 32-bit window,
         or the firmware would shut down ("Timer too close"); such a message raises ClockError and nothing is sent.
+        A command the adapter's interlocks refuse raises KlipperError and nothing is sent.
         """
         if self.state != "ready" or self.adapter is None:
             raise KlipperError(f"the motion board isn't ready (state {self.state})")
@@ -2396,10 +2919,184 @@ class MotionBoardSession:
             self.motion.append(("clock", {"clock": self.clock_now() & MASK32}))
             return []
         cmds = [c for c in self.adapter.translate(name, f) if c[0] != "get_clock"]
-        for n, f in cmds:
-            self.link.send(n, **f)
+        self._send_cmds(cmds)
+        if self.adapter.local:
+            self.motion.extend(self.adapter.local)
+            self.adapter.local.clear()
         return cmds
 
     def clock_now(self) -> int:
         """Estimated 64-bit board clock now."""
         return self.clock.clock_at(self._now)
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# The print service's port for a stock-Klipper motion board
+
+
+class KlipperMotionPort:
+    """``service.MessagePort`` for the Octopus running stock Klipper firmware. Real host code, never run on a Pi.
+
+    ``write(bytes)`` and ``read() -> bytes`` are the USB serial port to the board (``read`` must not block). The port
+    makes its own ``MotionBoardSession`` (connect, checks, configuration, clock sync) from the profile's board map
+    and config list, the same ones ``service.PrintService`` uses, and is ``ready`` once the session is.
+
+    The service then talks to it in MOTION messages: ``send_message(name, fields)`` and ``poll(now)``, which feeds
+    the board's bytes to the session, runs its timers and returns MOTION responses. Config messages from the service
+    are checked against the port's own (a difference is an ``error``: the board was set up with the port's).
+    ``heartbeat`` refreshes the deadman outputs ``refresh_lead_s`` ahead (a refresh at "now" would be too late for
+    the firmware), and ``output_lead_s`` tells the service to schedule its own output changes at least that far
+    ahead: a block lost three or four times in a row sits in retransmits for a few hundred milliseconds, and a
+    timed command that reaches stock Klipper late shuts the board down ("Timer too close"). When the adapter refuses a command (``KlipperMotionAdapter``'s interlocks, or a command too late
+    for its clock): turning bed-ready on is just dropped (the scan can't start without it); anything else sends
+    ``emergency_stop``, because the board would otherwise run a sequence with a piece missing. Both are logged in
+    ``refused`` and ``events``. Only the first shutdown report is passed on.
+    """
+
+    firmware_sha256 = None  # the firmware is checked from its own dictionary instead (klipper_mcu.check_dictionary)
+
+    def __init__(
+        self,
+        write: Callable[[bytes], None],
+        read: Callable[[], bytes],
+        machine,
+        *,
+        board_map: BoardMap | None = None,
+        layout: MotionLayout | None = None,
+        refresh_lead_s: float = 0.3,
+        output_lead_s: float = 0.4,
+        **session_kw,
+    ):
+        self._write, self._read = write, read
+        self.map = board_map or BoardMap.for_profile(machine)
+        self.layout = layout or layout_from_profile(machine, board_map=self.map)
+        self.tenth_config = motion_config_messages(machine, self.map)
+        self._config = {(n, int(f["oid"])): dict(f) for n, f in self.tenth_config}
+        if refresh_lead_s >= output_lead_s:
+            raise KlipperError("refresh_lead_s must be shorter than output_lead_s (output changes stay in time order)")
+        self.refresh_lead_s = refresh_lead_s
+        self.output_lead_s = output_lead_s  # the service schedules outputs at least this far ahead
+        self._session_kw = session_kw
+        self.session: MotionBoardSession | None = None
+        self.sessions = 0
+        self.events: list[str] = []
+        self.refused: list[tuple[float, str, str]] = []  # (time, MOTION message, why)
+        self.error: str | None = None
+        self._now = 0.0
+        self._out: list[tuple[str, dict]] = []
+        self._shutdown_told = False
+        self._events_seen = 0
+
+    # -- state ------------------------------------------------------------------------------------------------------
+
+    @property
+    def ready(self) -> bool:
+        return self.session is not None and self.session.state == "ready"
+
+    @property
+    def in_flight(self) -> int:
+        return 0 if self.session is None else self.session.link.in_flight
+
+    @property
+    def queued(self) -> int:
+        return 0 if self.session is None else self.session.link.queued
+
+    def _start(self) -> None:
+        self.session = MotionBoardSession(self._write, self.layout, self.tenth_config, **self._session_kw)
+        self.sessions += 1
+        self._events_seen = 0
+        self._shutdown_told = False
+
+    def host_reset(self) -> None:
+        """The service starts a new connection. A session that stopped is started again (a board still in
+        shutdown then says so); a running one carries on (the board keeps its configuration)."""
+        self._out.clear()
+        if self.session is not None and self.session.state == "error":
+            self.error = None
+            self._start()
+
+    # -- the service's side -----------------------------------------------------------------------------------------
+
+    def send_message(self, name: str, fields: dict) -> None:
+        f = dict(fields)
+        if name.startswith("config_"):
+            want = self._config.get((name, int(f.get("oid", -1))))
+            if want != f:
+                self._set_error(f"the print service set up {name} oid {f.get('oid')} differently from the board")
+            return
+        if name == "identify":
+            return  # the session read the board's own dictionary at connect
+        s = self.session
+        if s is None or s.state != "ready":
+            self._refuse(name, f, "the motion board isn't set up yet", stop=False)
+            return
+        if name == "heartbeat":
+            f = {"clock": (s.clock_now() + round(self.refresh_lead_s * s.hz)) & MASK32}
+        try:
+            s.send_motion(name, f)
+        except (KlipperError, ClockError) as exc:
+            bed_ready_on = (
+                name == "set_digital_out" and int(f.get("oid", -1)) == self.map.bed_ready_out and f.get("value")
+            )
+            self._refuse(name, f, str(exc), stop=not bed_ready_on)
+        self._collect()
+
+    def poll(self, now: float) -> list[tuple[str, dict]]:
+        self._now = max(self._now, float(now))
+        if self.session is None:
+            self._start()
+        s = self.session
+        data = self._read()
+        if data:
+            s.receive(data, self._now)
+        s.poll(self._now)
+        self._collect()
+        out, self._out = self._out, []
+        return out
+
+    def next_time(self) -> float:
+        if self.session is None:
+            return self._now
+        return self.session.next_time()
+
+    def clock_at(self, t: float) -> int:
+        """The session's estimate of the board clock (64-bit) at host time ``t``: the numbers it schedules with."""
+        if self.session is None or not self.session.clock.samples:
+            raise ClockError("the motion board's clock isn't known yet")
+        return self.session.clock.clock_at(t)
+
+    def time_at(self, clock64: int) -> float:
+        if self.session is None or not self.session.clock.samples:
+            raise ClockError("the motion board's clock isn't known yet")
+        return self.session.clock.time_at(clock64)
+
+    # -- helpers ----------------------------------------------------------------------------------------------------
+
+    def _collect(self) -> None:
+        s = self.session
+        if s is None:
+            return
+        for name, f in s.motion:
+            if name == "shutdown":
+                if self._shutdown_told:
+                    continue
+                self._shutdown_told = True
+            self._out.append((name, f))
+        s.motion.clear()
+        if len(s.events) > self._events_seen:
+            self.events.extend(s.events[self._events_seen :])
+            self._events_seen = len(s.events)
+        if s.state == "error" and self.error is None:
+            self._set_error(str(s.error))
+
+    def _set_error(self, why: str) -> None:
+        if self.error is None:
+            self.error = why
+            self.events.append(f"motion port: {why}")
+
+    def _refuse(self, name: str, f: dict, why: str, *, stop: bool) -> None:
+        self.refused.append((self._now, name, why))
+        self.events.append(f"motion port refused {name}: {why}" + (" (emergency stop sent)" if stop else ""))
+        s = self.session
+        if stop and s is not None and s.state == "ready":
+            s.link.send("emergency_stop")

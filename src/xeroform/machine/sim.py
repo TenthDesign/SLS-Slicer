@@ -254,6 +254,7 @@ class SimStepper:
         self.wiring_invert = bool(wiring_invert)
         self.invert = False
         self.powered = True
+        self.enabled = True  # driver enable pin (only the stock-Klipper board drives it; see sim_klipper)
         self.skip = 0  # injected stall: this many steps toward the switch are lost
         self.stuck_pressed = False  # injected: its switch reads pressed whatever
         self.moves: deque[list] = deque()  # [clocks (int64 array), dir, next index]
@@ -310,7 +311,7 @@ class SimStepper:
     def _apply(self, d: int, n: int) -> None:
         self.count += d * n
         self.steps_done += n
-        if not self.powered:
+        if not (self.powered and self.enabled):
             self.lost_steps += n
             return
         pd = d * self.polarity
@@ -352,7 +353,7 @@ class SimStepper:
         if e is not None and e[0] == self.version and (e[1] is None or e[1] > self.upto):
             return e[1]
         result = None
-        if not self.stuck_pressed and self.powered:
+        if not self.stuck_pressed and self.powered and self.enabled:
             state = self.phys <= 0
             p, skip = self.phys, self.skip
             for clocks, d, i in self.moves:
@@ -1014,6 +1015,11 @@ class WorldConfig:
     motion_firmware_sha256: str | None = MOTION_SHA256
     scan_firmware_sha256: str | None = SCAN_SHA256
     stall_mm: float = 6.0  # how much travel a recoater_stall loses
+    # Which firmware the motion board runs: "tenth" (SimMotionMCU, Tenth's own reference model, MOTION bytes) or
+    # "klipper" (sim_klipper.SimKlipperMCU, stock Klipper behind klipper_mcu.KlipperMotionPort). With "klipper" the
+    # bed-ready line is wired through both park switches and the lower-door switch instead of a firmware rule.
+    motion_firmware: str = "tenth"
+    klipper_move_count: int = 1024  # the Octopus's move queue slots as its config reports them (a guess)
 
 
 class Operator:
@@ -1111,6 +1117,7 @@ class Simulator:
         self.s_down = LossyPipe("host->scan", now, random.Random(rng.random()), w.scan_link)
         self.s_up = LossyPipe("scan->host", now, random.Random(rng.random()), w.scan_link)
         self.motion_port = SimPort("motion", self.m_down, w.motion_firmware_sha256)
+        self.motion_serial = self.motion_port  # the byte end of the motor board's USB (the same port unless Klipper)
         self.scan_port = SimPort("scan", self.s_down, w.scan_firmware_sha256)
         # the machine
         b, f, r = machine.build, machine.feed, machine.recoater
@@ -1183,8 +1190,22 @@ class Simulator:
         for s_oid, e_oid in m.stepper_endstops.items():
             st = steppers[s_oid]
             readers[e_oid] = lambda st=st: int(st.pressed())
-        self.motion = SimMotionMCU(self, m, w.motion_clock, self.m_up, steppers, readers, self._adc_raw,
-                                   w.motion_heartbeat_timeout_s)  # fmt: skip
+        if w.motion_firmware == "klipper":
+            from .klipper_mcu import KlipperMotionPort
+            from .sim_klipper import SimKlipperMCU
+
+            self.motion = SimKlipperMCU(self, m, w.motion_clock, self.m_up, steppers, readers, self._adc_raw,
+                                        motor_power=lambda: self.motor_power, move_count=w.klipper_move_count)  # fmt: skip
+            for st in steppers.values():
+                st.enabled = False  # TMC2209 EN pins idle high: off until the host drives them
+            self.motion_serial = self.motion_port  # raw bytes; the service gets the translating port
+            self.motion_port = KlipperMotionPort(self.motion_serial.write, self.motion_serial.read, machine,
+                                                 board_map=m)  # fmt: skip
+        elif w.motion_firmware == "tenth":
+            self.motion = SimMotionMCU(self, m, w.motion_clock, self.m_up, steppers, readers, self._adc_raw,
+                                       w.motion_heartbeat_timeout_s)  # fmt: skip
+        else:
+            raise ValueError(f"unknown motion firmware {w.motion_firmware!r}: 'tenth' or 'klipper'")
         self.scan = SimScanMCU(self, w.scan_clock, self.s_up)
         b_level = machine.process.build_level
         self.powder = PowderModel(w.bin_area_mm2, machine.process.feed_start, f.travel, b_level,
@@ -1228,6 +1249,8 @@ class Simulator:
             return False
         if self.wire_fault == "high":
             return True
+        if getattr(self.motion, "series_bed_ready", False):  # stock Klipper: the switches are in the wire itself
+            return (self.motion.bed_ready_output() or self.force_bed_ready) and self.motion.series_closed()
         return self.motion.bed_ready_pin() or self.force_bed_ready
 
     def mm(self, st: SimStepper) -> float:
@@ -1451,7 +1474,7 @@ class Simulator:
         for data in self.s_down.due(t):
             self.scan.receive(data, t)
         for data in self.m_up.due(t):
-            self.motion_port.deliver(data)
+            self.motion_serial.deliver(data)
             self._host_wake = min(self._host_wake, t)
         for data in self.s_up.due(t):
             self.scan_port.deliver(data)

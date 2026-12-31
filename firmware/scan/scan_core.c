@@ -109,7 +109,8 @@ void scan_cmd_heartbeat(scan_t *s, uint32_t clock)
 
 void scan_cmd_emergency_stop(scan_t *s) { fault(s, SCAN_FAULT_ESTOP); }
 
-void scan_cmd_config(scan_t *s, uint32_t max_power, uint32_t watchdog_ticks, uint32_t dwell_limit_ticks)
+void scan_cmd_config(scan_t *s, uint32_t max_power, uint32_t watchdog_ticks, uint32_t dwell_limit_ticks,
+                     uint32_t dwell_move)
 {
     if (s->estop) {
         refuse(s, SCAN_REFUSE_LATCHED);
@@ -119,13 +120,16 @@ void scan_cmd_config(scan_t *s, uint32_t max_power, uint32_t watchdog_ticks, uin
         refuse(s, SCAN_REFUSE_STATE);
         return;
     }
-    if (max_power > 1000u || watchdog_ticks < 1u || dwell_limit_ticks < 1u) {
-        refuse(s, SCAN_REFUSE_CONFIG);
+    if (max_power > 1000u || watchdog_ticks < SCAN_WATCHDOG_MIN_TICKS || watchdog_ticks > SCAN_WATCHDOG_MAX_TICKS ||
+        dwell_limit_ticks < SCAN_DWELL_LIMIT_MIN_TICKS || dwell_limit_ticks > SCAN_DWELL_LIMIT_MAX_TICKS ||
+        dwell_move < SCAN_DWELL_MOVE_MIN || dwell_move > SCAN_DWELL_MOVE_MAX) {
+        refuse(s, SCAN_REFUSE_CONFIG); /* out of the board's own limits: refused, the old values stay */
         return;
     }
     s->max_power = (uint16_t)max_power;
     s->watchdog_ticks = watchdog_ticks;
     s->dwell_limit = dwell_limit_ticks;
+    s->dwell_move = (uint16_t)dwell_move;
     s->configured = 1;
     s->latched = 0;
 }
@@ -276,6 +280,42 @@ void scan_cmd_abort(scan_t *s)
 
 void scan_cmd_refuse_protocol(scan_t *s) { refuse(s, SCAN_REFUSE_PROTOCOL); }
 
+/* |(x, y) - (cx, cy)| >= m, exactly, without a square root or a division. m <= SCAN_DWELL_MOVE_MAX (4096), so
+ * past the early-out both differences are below 4096 and the squares fit easily in 32 bits. */
+static int far_from(uint16_t x, uint16_t y, uint16_t cx, uint16_t cy, uint32_t m)
+{
+    uint32_t dx = x >= cx ? (uint32_t)(x - cx) : (uint32_t)(cx - x);
+    uint32_t dy = y >= cy ? (uint32_t)(y - cy) : (uint32_t)(cy - y);
+    if (dx >= m || dy >= m)
+        return 1;
+    return dx * dx + dy * dy >= m * m;
+}
+
+/* One lit tick through the dwell guard (scanmcu.py's module docstring). Returns 1 when the count is over the limit.
+ * Interrupt-safe: no division, no loop, fixed memory (six small values in scan_t). */
+static int dwell_step(scan_t *s, uint16_t x, uint16_t y)
+{
+    if (s->still == 0u) {
+        s->ax = x;
+        s->ay = y;
+        s->still = 1u;
+        s->has_prev = 0;
+    } else if (far_from(x, y, s->ax, s->ay, s->dwell_move)) {
+        if (s->has_prev && !far_from(x, y, s->px, s->py, s->dwell_move))
+            s->still++; /* back near the anchor before: not progress */
+        else
+            s->still = 1u;
+        s->px = s->ax;
+        s->py = s->ay;
+        s->has_prev = 1;
+        s->ax = x;
+        s->ay = y;
+    } else {
+        s->still++;
+    }
+    return s->still > s->dwell_limit;
+}
+
 static void resume(scan_t *s)
 {
     uint32_t j = s->cur;
@@ -325,17 +365,14 @@ void scan_tick(scan_t *s, scan_output_t *out)
         } else {
             const scan_seg_t *g = &s->segs[s->cur];
             uint16_t nx, ny;
-            int moved;
             s->k++;
             nx = interp(s->sx, g->x, s->k, g->ticks);
             ny = interp(s->sy, g->y, s->k, g->ticks);
             if (g->kind == SCAN_MARK && s->armed && g->power <= s->max_power)
                 laser = g->power;
-            moved = nx != s->x || ny != s->y;
             s->x = nx;
             s->y = ny;
-            s->still = (laser && !moved) ? s->still + 1u : 0u;
-            if (s->still > s->dwell_limit) {
+            if (laser && dwell_step(s, nx, ny)) {
                 laser = 0;
                 s->still = 0;
                 fault(s, SCAN_FAULT_DWELL);

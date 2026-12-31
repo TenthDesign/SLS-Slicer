@@ -10,6 +10,13 @@
  * carrying the receiver's next expected sequence, a repeated ack is a nak (one fast retransmit per stall), and a
  * timeout (25 ms, doubling to 5 s) resends every unacked block, the first one led by a sync byte. Window: 12 blocks.
  * Tested against the Python Link over a lossy, corrupting simulated pipe (tests/test_machine_scanfw.py).
+ *
+ * Restart (the host starting a new session, e.g. a second job, while this board stayed powered): a block whose
+ * payload is 00 01 n n n n (SYNC, 4-byte nonce) resets both sequence numbers to 0 and drops what was still waiting
+ * to go out (the old session's), whatever its seq byte says, and is answered 00 02 n n n n (SYNC_ACK, same nonce).
+ * A SYNC that arrives with nothing else heard since the last one obeyed is a repeat (the host resends SYNC until it
+ * hears back) and is only answered. Any other payload starting with 0x00 is ignored (no message has id 0). Same
+ * rules as protocol.Link.restart; the board never starts one.
  */
 #ifndef TENTH_SCAN_LINK_H
 #define TENTH_SCAN_LINK_H
@@ -23,6 +30,10 @@
 #define SCAN_LINK_RTO_MS 25u
 #define SCAN_LINK_RTO_MAX_MS 5000u
 #define SCAN_LINK_QUEUE_BYTES 1024 /* outgoing messages waiting for a block */
+#define SCAN_LINK_CONTROL 0x00u     /* first payload byte of a control block */
+#define SCAN_LINK_SYNC 0x01u
+#define SCAN_LINK_SYNC_ACK 0x02u
+#define SCAN_LINK_CONTROL_SIZE 6u
 
 typedef void (*scan_link_write_fn)(void *ctx, const uint8_t *data, size_t n);
 typedef void (*scan_link_deliver_fn)(void *ctx, const uint8_t *payload, size_t n);
@@ -48,8 +59,12 @@ typedef struct {
     uint32_t rto_ms, deadline_ms, now_ms;
     uint8_t has_deadline, fast_valid;
     uint32_t fast_base;
+    /* restart */
+    uint8_t obeyed_sync; /* a SYNC reset this link ... */
+    uint8_t heard;       /* ... and a data or ack block came after it */
     /* counters */
     uint32_t good, bad, dropped_msgs, retransmits, acks_sent;
+    uint32_t syncs_obeyed, syncs_repeated, bad_control;
     scan_link_write_fn write;
     void *write_ctx;
     scan_link_deliver_fn deliver;

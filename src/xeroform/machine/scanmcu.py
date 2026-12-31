@@ -35,8 +35,23 @@ States are ``commands.LayerState``. Rules the host relies on:
   in the RUNNING report after a resume shows where it picked up; ``skipped`` counts what was left out. That first
   JUMP starts from where the mirrors stopped, so it can move faster than planned (laser off, and its jump delay
   follows); the same is true of a layer's first JUMP after an abort (``galvo.plan_park`` brings them home slowly).
+- ``scan_config`` values outside the board's own limits are refused (REFUSE_CONFIG), and the old values stay:
+  ``watchdog_ticks`` ``WATCHDOG_MIN_TICKS`` .. ``WATCHDOG_MAX_TICKS`` (1 ms .. 1 s), ``dwell_limit_ticks``
+  ``DWELL_LIMIT_MIN_TICKS`` .. ``DWELL_LIMIT_MAX_TICKS`` (10 us .. 10 ms), ``dwell_move`` ``DWELL_MOVE_MIN`` ..
+  ``DWELL_MOVE_MAX`` codes (galvo.py and scan_core.h hold the same numbers). No host value can switch a guard off.
 - Heartbeat watchdog: while armed, running or paused, no ``heartbeat`` for more than ``watchdog_ticks`` -> fault.
-- Dwell guard: the laser on with neither mirror code changing for more than ``dwell_limit_ticks`` -> fault.
+- Dwell guard (needs real movement, not just a changing code): on the first lit tick the spot's position becomes the
+  anchor and the count is 1. Each later lit tick adds 1 to the count, except one at least ``dwell_move`` codes
+  (straight-line distance) from the anchor: that tick becomes the anchor and the count starts again at 1, unless it
+  is also within ``dwell_move`` of the anchor before, in which case the count just goes on (stepping back and forth
+  between two places is not progress). A tick with the laser off ends it all (count 0). A count above
+  ``dwell_limit_ticks`` -> laser off in that tick, fault. Per tick that is a few subtractions, at most two squared
+  distances and a compare, on six small stored values (count, anchor, the anchor before, a flag): no division, no
+  table. Dithering by any amount smaller than ``dwell_move`` trips it after ``dwell_limit_ticks``; stepping between
+  two points trips it after that plus the ticks before the first step (until the spot comes back, a first step looks
+  like progress). A pattern that keeps reaching places ``dwell_move`` from the last two anchors in a small area (a
+  ring of three points, a sweep back and forth over twice ``dwell_move``) does not trip it (galvo.py's module
+  docstring has the reasoning, and ``galvo.dwell_peak`` the same count for the planner).
 - Hard faults (codes below 16: watchdog, dwell, e-stop) turn the laser off in that tick, abort the layer, disarm, and
   latch: arm and layer_start are refused until a new ``scan_config`` (e-stop: until the board is reset).
 - Refusals (codes 16 and up) only reject that command; a refusal during loading discards the layer being loaded.
@@ -53,7 +68,18 @@ import numpy as np
 
 from .commands import SCAN, LayerState, SegKind
 from .protocol import MAX_PAYLOAD
-from .galvo import CENTER_CODE, MAX_STEP_PER_TICK, SCAN_MAX_SEGMENTS, SEGMENT_FORMAT
+from .galvo import (
+    CENTER_CODE,
+    DWELL_LIMIT_MAX_TICKS,
+    DWELL_LIMIT_MIN_TICKS,
+    DWELL_MOVE_MAX,
+    DWELL_MOVE_MIN,
+    MAX_STEP_PER_TICK,
+    SCAN_MAX_SEGMENTS,
+    SEGMENT_FORMAT,
+    WATCHDOG_MAX_TICKS,
+    WATCHDOG_MIN_TICKS,
+)
 
 __all__ = [
     "FAULT_DWELL",
@@ -132,6 +158,7 @@ class ScanController:
         self.max_power = 0
         self.watchdog_ticks = 0
         self.dwell_limit = 0
+        self.dwell_move = 0
         self.latched = 0
         self.estop = False
         self.state = EMPTY
@@ -149,7 +176,10 @@ class ScanController:
         self.sx = self.sy = CENTER_CODE
         self.x = self.y = CENTER_CODE
         self.laser = 0
-        self.still = 0
+        self.still = 0  # the dwell count: lit ticks near the anchor (0 = laser off, nothing else below matters)
+        self.ax = self.ay = 0  # dwell anchor
+        self.px = self.py = 0  # the anchor before it
+        self.has_prev = False
         self.last_hb = 0
         self.skipped = 0
         self.outbox: list[tuple[int, str, dict]] = []
@@ -236,10 +266,15 @@ class ScanController:
             return self._refuse(REFUSE_LATCHED)
         if self.armed or self.state in (RUNNING, PAUSED):
             return self._refuse(REFUSE_STATE)
-        mp, wd, dl = p["max_power"], p["watchdog_ticks"], p["dwell_limit_ticks"]
-        if mp > 1000 or wd < 1 or dl < 1:
-            return self._refuse(REFUSE_CONFIG)
-        self.max_power, self.watchdog_ticks, self.dwell_limit = mp, wd, dl
+        mp, wd, dl, mv = p["max_power"], p["watchdog_ticks"], p["dwell_limit_ticks"], p["dwell_move"]
+        if (
+            mp > 1000
+            or not WATCHDOG_MIN_TICKS <= wd <= WATCHDOG_MAX_TICKS
+            or not DWELL_LIMIT_MIN_TICKS <= dl <= DWELL_LIMIT_MAX_TICKS
+            or not DWELL_MOVE_MIN <= mv <= DWELL_MOVE_MAX
+        ):
+            return self._refuse(REFUSE_CONFIG)  # out of the board's own limits: refused, the old values stay
+        self.max_power, self.watchdog_ticks, self.dwell_limit, self.dwell_move = mp, wd, dl, mv
         self.configured = True
         self.latched = 0
 
@@ -360,10 +395,8 @@ class ScanController:
                 ny = _interp(self.sy, s.y, self.k, s.ticks)
                 if s.kind == MARK and self.armed and s.power <= self.max_power:
                     laser = s.power
-                moved = nx != self.x or ny != self.y
                 self.x, self.y = nx, ny
-                self.still = self.still + 1 if laser and not moved else 0
-                if self.still > self.dwell_limit:
+                if laser and self._dwell(nx, ny):
                     laser = 0
                     self.still = 0
                     self._fault(FAULT_DWELL)
@@ -380,6 +413,22 @@ class ScanController:
         out = (self.x, self.y, laser)
         self.clock = (self.clock + 1) & MASK32
         return out
+
+    def _dwell(self, x: int, y: int) -> bool:
+        """One lit tick through the dwell guard (module docstring). True: the count is over the limit."""
+        m2 = self.dwell_move * self.dwell_move
+        if self.still == 0:
+            self.ax, self.ay, self.still, self.has_prev = x, y, 1, False
+        elif (x - self.ax) ** 2 + (y - self.ay) ** 2 >= m2:
+            if self.has_prev and (x - self.px) ** 2 + (y - self.py) ** 2 < m2:
+                self.still += 1  # back near the anchor before: not progress
+            else:
+                self.still = 1
+            self.px, self.py, self.has_prev = self.ax, self.ay, True
+            self.ax, self.ay = x, y
+        else:
+            self.still += 1
+        return self.still > self.dwell_limit
 
     def _resume(self) -> None:
         j = self.cur

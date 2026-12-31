@@ -148,6 +148,46 @@ void scan_link_poll(scan_link_t *l, uint32_t now_ms)
     flush(l);
 }
 
+/* Back to sequence 0 both ways for a new session; the deframer's buffer and the counters stay. */
+static void reset_sequences(scan_link_t *l)
+{
+    l->rx_expected = 0;
+    l->q_len = 0; /* the old session's messages */
+    l->in_head = 0;
+    l->in_count = 0;
+    l->next_seq = 0;
+    l->rto_ms = SCAN_LINK_RTO_MS;
+    l->has_deadline = 0;
+    l->fast_valid = 0;
+}
+
+/* A control block (payload starts with 0x00). Returns 1 if the sequences were reset. */
+static int on_control(scan_link_t *l, const uint8_t *payload, size_t n)
+{
+    uint8_t ack[SCAN_LINK_CONTROL_SIZE];
+    uint8_t b[SCAN_LINK_CONTROL_SIZE + 5];
+    size_t bn;
+    int reset;
+    if (n != SCAN_LINK_CONTROL_SIZE || payload[1] != SCAN_LINK_SYNC) {
+        l->bad_control++; /* malformed, or a SYNC_ACK: this end never asks */
+        return 0;
+    }
+    reset = !(l->obeyed_sync && !l->heard);
+    if (reset) {
+        reset_sequences(l);
+        l->obeyed_sync = 1;
+        l->syncs_obeyed++;
+    } else {
+        l->syncs_repeated++;
+    }
+    l->heard = 0;
+    memcpy(ack, payload, SCAN_LINK_CONTROL_SIZE);
+    ack[1] = SCAN_LINK_SYNC_ACK;
+    bn = scan_link_frame(0, ack, sizeof(ack), b);
+    l->write(l->write_ctx, b, bn);
+    return reset;
+}
+
 /* Drop bytes up to and including the next sync byte; 0 if there was none (all dropped, resync on). */
 static int drop_through_sync(scan_link_t *l)
 {
@@ -197,20 +237,31 @@ void scan_link_receive(scan_link_t *l, const uint8_t *data, size_t n, uint32_t n
                     scan_crc16(l->rx, blen - 3) == (uint16_t)((l->rx[blen - 3] << 8) | l->rx[blen - 2])) {
                     uint8_t seq4 = l->rx[1] & SEQ_MASK;
                     l->good++;
-                    if (blen == 5) {
-                        on_ack(l, seq4);
-                    } else if (seq4 == (l->rx_expected & SEQ_MASK)) {
-                        l->rx_expected++;
-                        l->deliver(l->deliver_ctx, l->rx + 2, blen - 5);
-                        ack_due = 1;
-                    } else {
-                        if (ack_due) {
+                    if (blen > 5 && l->rx[2] == SCAN_LINK_CONTROL) {
+                        if (ack_due) { /* the ack for the session that may be ending goes first */
                             send_ack(l);
                             ack_due = 0;
                         }
-                        if (!nak_sent) {
-                            send_ack(l);
-                            nak_sent = 1;
+                        if (on_control(l, l->rx + 2, blen - 5))
+                            nak_sent = 0;
+                    } else if (blen == 5) {
+                        l->heard = 1;
+                        on_ack(l, seq4);
+                    } else {
+                        l->heard = 1;
+                        if (seq4 == (l->rx_expected & SEQ_MASK)) {
+                            l->rx_expected++;
+                            l->deliver(l->deliver_ctx, l->rx + 2, blen - 5);
+                            ack_due = 1;
+                        } else {
+                            if (ack_due) {
+                                send_ack(l);
+                                ack_due = 0;
+                            }
+                            if (!nak_sent) {
+                                send_ack(l);
+                                nak_sent = 1;
+                            }
                         }
                     }
                     memmove(l->rx, l->rx + blen, l->rx_len - blen);

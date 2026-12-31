@@ -56,7 +56,8 @@ size_t sim_take(uint8_t *buf, size_t cap)
 }
 
 /* 0 clock, 1 state, 2 cur, 3 link good, 4 link bad, 5 link retransmits, 6 acks sent, 7 events lost,
- * 8 messages dropped by the link queue, 9 output bytes lost, 10 skipped */
+ * 8 messages dropped by the link queue, 9 output bytes lost, 10 skipped, 11 SYNCs obeyed, 12 SYNC repeats answered,
+ * 13 control blocks ignored, 14 link next_seq, 15 link rx_expected */
 uint32_t sim_stat(int which)
 {
     switch (which) {
@@ -82,6 +83,16 @@ uint32_t sim_stat(int which)
         return out_lost;
     case 10:
         return board.core.skipped;
+    case 11:
+        return board.link.syncs_obeyed;
+    case 12:
+        return board.link.syncs_repeated;
+    case 13:
+        return board.link.bad_control;
+    case 14:
+        return board.link.next_seq;
+    case 15:
+        return board.link.rx_expected;
     default:
         return 0;
     }

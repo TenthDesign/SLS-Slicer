@@ -15,9 +15,12 @@ from xeroform.machine.galvo import (
     CENTER_CODE,
     DEFAULT_UNITS_PER_MM,
     DWELL,
+    DWELL_LIMIT_MAX_TICKS,
+    DWELL_MOVE_MIN,
     JUMP,
     MARK,
     MAX_STEP_PER_TICK,
+    WATCHDOG_MAX_TICKS,
     CorrectionGrid,
     Delays,
     GalvoCalibration,
@@ -25,6 +28,7 @@ from xeroform.machine.galvo import (
     ScanError,
     Segment,
     TwoMirrorGeometry,
+    dwell_peak,
     expand_segments,
     layer_crc,
     layer_messages,
@@ -57,18 +61,23 @@ def random_layer(rng, n_runs=8, field=90.0, max_pts=4):
     return layer(*runs)
 
 
-def armed_run(segs, max_power=1000, dwell=10_000):
+def armed_run(segs, max_power=1000, dwell=DWELL_LIMIT_MAX_TICKS):
     """Run segments on the reference model, armed and uninterrupted; returns its per-tick output."""
     c = ScanController()
-    c.handle("scan_config", {"max_power": max_power, "watchdog_ticks": 10**9, "dwell_limit_ticks": dwell})
+    cfg = ScanConfig(max_power, WATCHDOG_MAX_TICKS, dwell, DWELL_MOVE_MIN)  # the loosest guards the board takes
+    c.handle(*cfg.message())
     for name, p in layer_messages(1, segs):
         c.handle(name, p)
     c.set_inputs(True, True)
     c.handle("arm", {"layer": 1})
     c.handle("layer_start", {"layer": 1, "clock": 0})
-    out = c.run(layer_ticks(segs))
+    parts, left = [], layer_ticks(segs)
+    while left:  # the board's watchdog is at most 1 s now: keep feeding it, as the host does
+        c.handle("heartbeat", {"clock": c.clock})
+        parts.append(c.run(min(left, WATCHDOG_MAX_TICKS // 2)))
+        left -= len(parts[-1][0])
     assert c.state == DONE
-    return out
+    return tuple(np.concatenate([p[i] for p in parts]) for i in range(3))
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -353,13 +362,20 @@ def test_fast_jumps_are_slowed_to_the_step_limit():
 
 
 def test_dwell_limit_check():
+    """The end hold counts together with the approach to it: the board's guard counts time near a point."""
     cal = GalvoCalibration()
-    lay = layer(run([[0, 0], [5, 0]]))
-    plan_layer(lay, cal, Delays(laser_off_us=500), HZ, 10.0, laser_on=True, dwell_limit_ticks=50)
-    with pytest.raises(ScanError, match="dwell"):
-        plan_layer(lay, cal, Delays(laser_off_us=510), HZ, 10.0, laser_on=True, dwell_limit_ticks=50)
+    lay = layer(run([[0, 0], [5, 0]]))  # 1000 mm/s: 5.46 codes a tick, so 3 ticks get clear of 16 codes
     segs = plan_layer(lay, cal, Delays(laser_off_us=510), HZ, 10.0, laser_on=True)
-    assert longest_still_on(segs) == 51
+    assert longest_still_on(segs) == 51  # the hold alone, as the old guard counted it
+    approach = dwell_peak(segs) - 51
+    assert 1 <= approach <= 3
+    ok_us = (50 - approach) * 10
+    plan_layer(lay, cal, Delays(laser_off_us=ok_us), HZ, 10.0, laser_on=True, dwell_limit_ticks=50)
+    with pytest.raises(ScanError, match="dwell"):
+        plan_layer(lay, cal, Delays(laser_off_us=ok_us + 10), HZ, 10.0, laser_on=True, dwell_limit_ticks=50)
+    segs = plan_layer(lay, cal, Delays(laser_off_us=ok_us), HZ, 10.0, laser_on=True)
+    assert dwell_peak(segs) == 50
+    assert dwell_peak(plan_layer(lay, cal, Delays(laser_off_us=ok_us + 10), HZ, 10.0, laser_on=True)) == 51
 
 
 @pytest.mark.parametrize("seed", range(6))

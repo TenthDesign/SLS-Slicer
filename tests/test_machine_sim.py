@@ -14,7 +14,15 @@ from xeroform.job.profile import builtin_profile
 from xeroform.machine import motion as mo
 from xeroform.machine.bundle import ScanLayer, VecRun, write_bundle
 from xeroform.machine.commands import MOTION, MOTION_HZ, SCAN, SCAN_TICK_HZ, LayerState
-from xeroform.machine.galvo import Delays, GalvoCalibration, ScanConfig, expand_segments, layer_messages, plan_layer
+from xeroform.machine.galvo import (
+    WATCHDOG_MAX_TICKS,
+    Delays,
+    GalvoCalibration,
+    ScanConfig,
+    expand_segments,
+    layer_messages,
+    plan_layer,
+)
 from xeroform.machine.protocol import Deframer, Link, frame
 from xeroform.machine.safety import FaultInjector, FaultKind, Injection
 from xeroform.machine.scanmcu import FAULT_WATCHDOG, ScanController
@@ -339,7 +347,7 @@ def small_layer(seed=0):
 
 def test_scan_board_fast_path_gives_the_same_ticks_as_the_reference_model():
     segs = small_layer(1)
-    cfg = ScanConfig(watchdog_ticks=10**9)
+    cfg = ScanConfig(watchdog_ticks=WATCHDOG_MAX_TICKS)
     script = [cfg.message(), *layer_messages(1, segs), ("arm", {"layer": 1})]
     sim, host = sim_and_host(seed=5)
     sim.operator.auto_reset = False
@@ -395,7 +403,11 @@ def test_scan_board_drops_the_laser_in_the_tick_the_interlock_drops():
     sim, host = sim_and_host(seed=7)
     sim.operator.auto_reset = False
     sim._propagate = lambda: None
-    for name, p in [ScanConfig(watchdog_ticks=10**9).message(), *layer_messages(1, segs), ("arm", {"layer": 1})]:
+    for name, p in [
+        ScanConfig(watchdog_ticks=WATCHDOG_MAX_TICKS).message(),
+        *layer_messages(1, segs),
+        ("arm", {"layer": 1}),
+    ]:
         host.s.send(name, **p)
     sim.run(host, until=0.05)
     sim.scan.set_inputs(True, True)

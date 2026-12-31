@@ -26,7 +26,11 @@ on the Pi; the Pi streams each layer's segments to the Teensy over USB while the
 
 ## How one layer runs
 
-1. `scan_config(max_power, watchdog_ticks, dwell_limit_ticks)` once after connecting.
+0. The Pi starts each connection with the link's SYNC handshake (`protocol.Link.restart`): this board answers
+   SYNC_ACK and starts both sequence numbers again at 0, so a second job works on a board that stayed powered.
+1. `scan_config(max_power, watchdog_ticks, dwell_limit_ticks, dwell_move)` once after connecting. Values outside the
+   board's own limits (watchdog 100..100000 ticks = 1 ms..1 s, dwell limit 1..1000 ticks = 10 us..10 ms, dwell_move
+   8..4096 codes) are refused with fault 21 and the old values stay.
 2. `layer_begin(layer, segments, crc)`, one `seg` per segment, `layer_commit(layer)`. Every segment is checked as it
    arrives; the commit checks the count and the CRC-32. Any failure discards the layer and sends one refusal.
 3. `arm(layer)`, then `layer_start(layer, clock)` once the Octopus has parked the roller (bed_ready on).
@@ -48,8 +52,14 @@ is a MARK; its power is at or under `max_power`. Anything else gives 0 in that t
   never marked twice, and the laser never restarts on stopped mirrors.
 - **Heartbeat watchdog:** while armed, running or paused, no heartbeat for `watchdog_ticks` turns the laser off,
   aborts the layer and latches a fault until a new `scan_config`.
-- **Dwell guard:** laser on with neither mirror code changing for more than `dwell_limit_ticks` is a fault. This is
-  the software half of "never fire while the mirrors are stopped". It knows what it commanded, not where the mirror is.
+- **Dwell guard:** the laser may not stay within `dwell_move` codes (straight-line distance, default 16 = 29 um) of
+  one point, nor step back and forth between two such points, for more than `dwell_limit_ticks` lit ticks. Dithering
+  by a code or two counts as staying. It keeps an anchor and a count (two squared distances and a compare per tick,
+  no division, six small stored values); the exact rule is in `scanmcu.py` and `galvo.dwell_peak` runs the same count so
+  the Pi refuses a plan that would trip it. It is the software half of "never fire while the mirrors are stopped". It
+  knows what it commanded, not where the mirror is, and a pattern that keeps reaching places `dwell_move` from the
+  last two anchors in a small area (a ring of three points, a sweep back and forth over twice `dwell_move`) gets past
+  it.
 - **E-stop message:** latches until the board is reset.
 - **Fault codes:** below 16 are hard faults (1 watchdog, 2 dwell, 3 e-stop); 16 and up are refusals of one command
   (16 state, 17 CRC, 18 segment bounds, 19 layer too big, 20 count or layer number, 21 config, 22 latched,
@@ -107,7 +117,12 @@ Proved in simulation (tests/test_machine_galvo.py, tests/test_machine_scanfw.py)
 
 - The C core gives exactly the Python model's output, tick for tick, for 40 randomized layers (random calibration,
   delays, interlock and bed blips, resumes, lost heartbeats, aborts, e-stops) and every fault scenario, also when
-  built with address and undefined-behaviour sanitizers. Its constants and message table match the Python ones.
+  built with address and undefined-behaviour sanitizers, and on random and garbage payloads
+  (tests/test_machine_guards.py). Its constants and message table match the Python ones.
+- The dwell guard catches dithering (by one code, by less than `dwell_move`, between two points any distance apart)
+  and too-slow marks; the planner's `dwell_peak` equals the board's count on random plans, so every plan the Pi
+  sends passes, including the slowest mark speed `ScanConfig.slowest_mark_mm_s` allows with end and corner holds.
+- The C board takes a new session (SYNC) after a finished job, three jobs in a row, over a lossy pipe.
 - Laser only in MARK ticks with every gate true; off in the same tick an input drops, on abort, disarm, watchdog,
   dwell or e-stop; never before `scan_config`; never above `max_power`.
 - The whole board (C link + messages + core) loads, runs and reports a layer over a pipe that drops and corrupts

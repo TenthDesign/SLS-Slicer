@@ -429,7 +429,11 @@ SPEC_SCAN = [
     ("get_clock", "host", []),
     ("heartbeat", "host", [("clock", "u32")]),
     ("emergency_stop", "host", []),
-    ("scan_config", "host", [("max_power", "u16"), ("watchdog_ticks", "u32"), ("dwell_limit_ticks", "u32")]),
+    (
+        "scan_config",
+        "host",
+        [("max_power", "u16"), ("watchdog_ticks", "u32"), ("dwell_limit_ticks", "u32"), ("dwell_move", "u16")],
+    ),
     ("layer_begin", "host", [("layer", "u32"), ("segments", "u32"), ("crc", "u32")]),
     ("seg", "host", [("kind", "u8"), ("x", "u16"), ("y", "u16"), ("ticks", "u32"), ("power", "u16")]),
     ("layer_commit", "host", [("layer", "u32")]),
@@ -625,7 +629,7 @@ def test_dictionary_hashes_are_pinned():
     # Pinned on purpose: if this fails, the board message list changed. Rebuild both firmwares from the new list
     # and update these values in the same change.
     assert MOTION_SHA256 == "f16405bcd5533261c23554112fff60ca3fd614b5048440f109af4b5ceff5c5e5"
-    assert SCAN_SHA256 == "ad6cdab36c682dfbb0d16f697e2d6df53612f5911b883f79902027519a8d4310"
+    assert SCAN_SHA256 == "5b815ecfa1e17543db3ea543921d8f87c11658bbfb7ba317d5906f4b32bdc9b3"  # scan_config + dwell_move
 
 
 # ---------------------------------------------------------------------------------------------------------------------

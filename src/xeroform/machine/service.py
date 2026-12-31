@@ -39,10 +39,19 @@ and never sleeps: call ``poll(now)`` whenever data arrives or the time it return
 ``Port`` interface works (a USB serial port on the Pi, or ``sim.SimPort``); ``run_realtime`` is a minimal loop for
 real ports.
 
+Two kinds of motion board, one service: a board that speaks ``commands.MOTION`` itself (the sim's Tenth reference
+firmware, through a byte ``Port``), or a board running stock Klipper firmware through
+``klipper_mcu.KlipperMotionPort``, which takes whole MOTION messages (``MessagePort``) and translates them. The
+service sends the same messages either way; ``boardmap.BoardMap`` is the one oid/pin table both use, and
+``boardmap.motion_config_messages`` the one config list. A message port is waited for at connect until it says it
+is ready (stock Klipper needs its dictionary read, its config sent and its clock fitted first).
+
 Gaps in the board message lists this code works around (open items, not fixed here):
 - No ``identify_response``: the firmware check uses the port's optional ``firmware_sha256`` attribute instead.
 - No digital-input message: every sensed input is reported as ``endstop_state`` (see ``BoardMap``), and
-  ``endstop_home`` with ``sample_count`` 0 is read as "report this pin now".
+  ``endstop_home`` with ``sample_count`` 0 is read as "report this pin now". On stock Klipper the adapter turns
+  that into commands the firmware answers: ``endstop_query_state`` for a homing switch, and for the safety inputs
+  the state from Klipper's ``buttons`` reports (re-asked with ``buttons_query`` when it isn't known).
 - The laser board can't report its own sense inputs, so ``Snapshot.chain_latched_scan`` is taken from the motor
   board's reading and SENSE_LINE_MISMATCH can't be seen by this service.
 - ``config_digital_out`` has no ``max_duration``, so the permit output relies on the board's heartbeat watchdog.
@@ -57,11 +66,11 @@ import time
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
-from enum import IntEnum
 from typing import Protocol
 
 import numpy as np
 
+from .boardmap import INPUT_NAMES, BoardMap, MotionShutdown, motion_config_messages
 from .bundle import Bundle, BundleError
 from .commands import MOTION, MOTION_HZ, MOTION_SHA256, SCAN, SCAN_SHA256, SCAN_TICK_HZ, LayerState, SegKind
 from .galvo import (
@@ -88,6 +97,7 @@ __all__ = [
     "BoardMap",
     "ClockSync",
     "LayerRecord",
+    "MessagePort",
     "MotionShutdown",
     "Port",
     "PrintService",
@@ -108,99 +118,9 @@ EMPTY = int(LayerState.EMPTY)
 JUMP = int(SegKind.JUMP)
 FINAL_STATES = ("DONE", "FAULT", "CANCELLED")
 
-INPUT_NAMES = (
-    "estop",
-    "key",
-    "remote",
-    "door_a",
-    "door_b",
-    "chain",
-    "laser_supply",
-    "relay_k1",
-    "relay_k2",
-    "safety_power",
-    "lower_door",
-    "levers",
-    "bed_ready_sense",
-)
-
 # Gains the relay autotune (thermal.autotune_model) finds on thermal.GUESSED_PLANTS, as used in the thermal tests.
 # Guesses: the real heaters must be autotuned before a print.
 SIM_GAINS = {"piston": (13.5, 0.20, 225.0), "walls": (21.0, 0.42, 265.0), "lamps": (9.7, 0.70, 34.0)}
-
-
-class MotionShutdown(IntEnum):
-    """``shutdown.reason`` codes of the motion board (the sim's reference firmware; the real one isn't written)."""
-
-    HEARTBEAT_LOST = 1
-    ADC_OUT_OF_RANGE = 2
-    PWM_TIMEOUT = 3
-    STEP_IN_PAST = 4
-    RESET_WHILE_MOVING = 5
-    EMERGENCY_STOP = 6
-    NO_STEP_CLOCK = 7
-    TIMER_TOO_CLOSE = 8
-    BAD_MESSAGE = 9
-    UNKNOWN_OID = 10
-
-    @property
-    def reason(self) -> str:
-        return _SHUTDOWN_TEXT[self]
-
-
-_SHUTDOWN_TEXT = {
-    MotionShutdown.HEARTBEAT_LOST: "it stopped hearing from the Pi",
-    MotionShutdown.ADC_OUT_OF_RANGE: "a temperature reading left its safe range",
-    MotionShutdown.PWM_TIMEOUT: "a heater was left on without a fresh command",
-    MotionShutdown.STEP_IN_PAST: "a motor move arrived too late",
-    MotionShutdown.RESET_WHILE_MOVING: "a motor clock was reset while the motor still had steps",
-    MotionShutdown.EMERGENCY_STOP: "the Pi sent an emergency stop",
-    MotionShutdown.NO_STEP_CLOCK: "a motor move came before its clock was set",
-    MotionShutdown.TIMER_TOO_CLOSE: "a timed command arrived too late",
-    MotionShutdown.BAD_MESSAGE: "it got a message it could not use",
-    MotionShutdown.UNKNOWN_OID: "it got a command for a part it doesn't have",
-}
-
-
-@dataclass(frozen=True)
-class BoardMap:
-    """Which object id (oid) is which pin on the motion board. Fixed by the motion firmware build (planned).
-
-    The MOTION dictionary has no ``config_endstop`` or pin names, so the firmware and the host must agree on this
-    table. Every sensed input, door switches and relay feedback included, is reported as ``endstop_state`` with
-    ``triggered`` 1 meaning "closed / pressed / OK" (see ``INPUT_NAMES``).
-    """
-
-    build_stepper: int = 0
-    feed_stepper: int = 1
-    recoater_steppers: tuple[int, ...] = (2, 3)
-    build_endstop: int = 10
-    feed_endstop: int = 11
-    park_endstops: tuple[int, ...] = (12, 13)
-    inputs: tuple[tuple[str, int], ...] = tuple((n, 14 + i) for i, n in enumerate(INPUT_NAMES))
-    bed_ready_out: int = 50
-    permit_out: int = 51
-    heaters: tuple[tuple[str, int, int | None], ...] = ()  # (heater name, pwm oid, analog-in oid or None)
-
-    @classmethod
-    def for_profile(cls, machine) -> BoardMap:
-        heaters = tuple((h.name, 30 + i, (40 + i) if h.sensor else None) for i, h in enumerate(machine.heaters))
-        n = machine.recoater.motors
-        return cls(recoater_steppers=(2, 3)[:n], park_endstops=(12, 13)[:n], heaters=heaters)
-
-    def input_oid(self, name: str) -> int:
-        return dict(self.inputs)[name]
-
-    @property
-    def stepper_endstops(self) -> dict[int, int]:
-        """stepper oid -> its endstop oid."""
-        out = {self.build_stepper: self.build_endstop, self.feed_stepper: self.feed_endstop}
-        out.update(zip(self.recoater_steppers, self.park_endstops))
-        return out
-
-    @property
-    def all_inputs(self) -> tuple[int, ...]:
-        return (self.build_endstop, self.feed_endstop, *self.park_endstops, *(o for _, o in self.inputs))
 
 
 class Port(Protocol):
@@ -213,6 +133,28 @@ class Port(Protocol):
     def write(self, data: bytes) -> None: ...
 
     def read(self) -> bytes: ...
+
+
+class MessagePort(Protocol):
+    """A port that takes whole MOTION messages instead of bytes, and translates them for a board that doesn't speak
+    ``commands.MOTION`` itself (``klipper_mcu.KlipperMotionPort`` for stock Klipper firmware).
+
+    ``send_message(name, fields)`` hands one message over; ``poll(now)`` runs the port's own timers and returns the
+    messages that came back, as the board would have sent them; ``next_time()`` says when it next needs a poll.
+    ``ready`` is False until the board is set up (the service waits for it at connect), ``error`` holds a plain
+    reason once the port can't go on, and ``host_reset()`` is called when the service starts a new connection.
+    """
+
+    ready: bool
+    error: str | None
+
+    def send_message(self, name: str, fields: dict) -> None: ...
+
+    def poll(self, now: float) -> list[tuple[str, dict]]: ...
+
+    def next_time(self) -> float: ...
+
+    def host_reset(self) -> None: ...
 
 
 class ClockSync:
@@ -306,6 +248,8 @@ class ServiceConfig:
     limits: Limits | None = None
     board_map: BoardMap | None = None
     max_reloads: int = 3
+    connect_timeout_s: float = 30.0  # a MessagePort (stock Klipper) may need this long to come up
+    input_grace_s: float = 0.1  # after the laser board stops a layer by itself, wait this long for the input reports
 
 
 @dataclass(frozen=True)
@@ -360,14 +304,81 @@ class _JobAbort(Exception):
         self.reason, self.passive = reason, passive
 
 
+class _PortClock:
+    """``ClockSync``'s interface for a ``MessagePort`` that keeps its own estimate of the board's clock
+    (``clock_at(t)`` / ``time_at(clock)``, as ``KlipperMotionPort`` does from its ``get_clock`` round trips). The
+    service then plans in exactly the numbers the port schedules with: a second estimate fitted to in-process
+    answers would lag by half a poll interval, enough to put a heater change before a refresh the port already
+    sent. ``get_clock`` answers still count as samples, so connect waits for the port as for any board."""
+
+    def __init__(self, port):
+        self.port = port
+        self.reset()
+
+    def reset(self) -> None:
+        self.samples: list[tuple[float, int]] = []
+        self.synced = False
+
+    def sent(self, t: float) -> None:
+        return None
+
+    def reply(self, c32: int, t: float) -> None:
+        self.samples.append((t, int(c32)))
+        self.synced = True
+
+    def clock(self, t: float) -> int:
+        return int(self.port.clock_at(t))
+
+    def time(self, clock: int) -> float:
+        return float(self.port.time_at(int(clock)))
+
+    def widen(self, c32: int, t: float) -> int:
+        ref = self.clock(t)
+        d = (int(c32) - ref) & MASK32
+        return ref + (d - (1 << 32) if d & 0x80000000 else d)
+
+
+class _PortLink:
+    """The ``Link`` stand-in for a ``MessagePort``: each message is checked against the dictionary (as ``Link.send``
+    would encode it), then handed to the port whole. The port does its own framing, resending and timing."""
+
+    def __init__(self, dictionary, port: MessagePort):
+        self.dictionary, self.port = dictionary, port
+
+    @property
+    def in_flight(self) -> int:
+        return int(getattr(self.port, "in_flight", 0))
+
+    @property
+    def queued(self) -> int:
+        return int(getattr(self.port, "queued", 0))
+
+    def send(self, name: str, **values) -> None:
+        self.dictionary.encode(name, **values)  # range and field checks, exactly as on a byte link
+        self.port.send_message(name, dict(values))
+
+    def flush(self, now_s: float | None = None) -> int:
+        return 0
+
+    def poll(self, now_s: float | None = None) -> None:
+        return None
+
+    def reset(self) -> None:
+        reset = getattr(self.port, "host_reset", None)
+        if reset is not None:
+            reset()
+
+
 class _Board:
-    def __init__(self, name: str, dictionary, port: Port, hz: int):
+    def __init__(self, name: str, dictionary, port, hz: int):
         self.name, self.port, self.hz = name, port, hz
-        self.link = Link(dictionary, port.write)
-        self.sync = ClockSync(hz)
+        self.direct = hasattr(port, "send_message")  # a MessagePort: whole messages, no bytes
+        self.link = _PortLink(dictionary, port) if self.direct else Link(dictionary, port.write)
+        self.sync = _PortClock(port) if self.direct and hasattr(port, "clock_at") else ClockSync(hz)
         self.heard: float | None = None
         self.next_sync = 0.0
         self.next_hb = 0.0
+        self.events_seen = 0  # a MessagePort's own log lines (``port.events``) already copied to the service's
 
     def clock(self, t: float) -> int:
         return self.sync.clock(t)
@@ -391,6 +402,9 @@ class PrintService:
         self.map = self.cfg.board_map or BoardMap.for_profile(machine)
         self.on_event = on_event
         self.motion = _Board("motor board", MOTION, motion_port, MOTION_HZ)
+        # a port may need outputs scheduled further ahead (stock Klipper: a late one shuts the board down, and its
+        # board->host replies are never resent, so a command can sit in a retransmit for a few hundred ms)
+        self.output_lead_s = max(self.cfg.output_lead_s, float(getattr(motion_port, "output_lead_s", 0.0)))
         self.scan = _Board("laser board", SCAN, scan_port, SCAN_TICK_HZ)
         self.sup = Supervisor(self.cfg.limits)
         self.events: list[ServiceEvent] = []
@@ -589,6 +603,9 @@ class PrintService:
 
     def _next_wake(self) -> float:
         cands = [self._wake if self._proc is not None else INF]
+        for b in (self.motion, self.scan):
+            if b.direct:
+                cands.append(float(b.port.next_time()))
         if self.connected:
             for b in (self.motion, self.scan):
                 cands += [b.next_hb, b.next_sync]
@@ -601,6 +618,17 @@ class PrintService:
     def _pump(self) -> bool:
         got = False
         for b, handler in ((self.motion, self._on_motion), (self.scan, self._on_scan)):
+            if b.direct:  # a MessagePort: it reads its own board and hands back whole messages
+                for name, p in b.port.poll(self.now):
+                    got = True
+                    b.heard = self.now
+                    handler(name, p)
+                evs = getattr(b.port, "events", None)  # what the port saw that no message carries (why a homing
+                if evs is not None and len(evs) > b.events_seen:  # stopped, a refused command): tell the operator
+                    for line in evs[b.events_seen :]:
+                        self._event(f"{b.name.capitalize()}: {line}")
+                    b.events_seen = len(evs)
+                continue
             data = b.port.read()
             if data:
                 try:
@@ -682,7 +710,7 @@ class PrintService:
         duties = g.update(self.now, {n: t for n, (t, _) in self.readings.items()})
         if self.motion_shutdown is not None or not self.connected:
             return
-        clock = self.motion.clock(self.now) + round(self.cfg.output_lead_s * MOTION_HZ)
+        clock = self.motion.clock(self.now) + round(self.output_lead_s * MOTION_HZ)
         for ch in g.channels:
             value = ch.pwm_value(duties.get(ch.name, 0.0))
             if value or self._pwm_sent.get(ch.name, 0):
@@ -927,7 +955,18 @@ class PrintService:
                     passive=True,
                 )
         for b in (self.motion, self.scan):
-            b.link.reset()
+            if b.direct:
+                b.link.reset()  # a MessagePort starts its own session (host_reset)
+            else:
+                b.link.restart(self.now)  # SYNC handshake: the board may still hold the last job's link sequence
+        if not all(getattr(b.port, "ready", True) for b in (self.motion, self.scan)):
+            self._note_wait("the motor board's firmware setup (dictionary, configuration, clock)")
+        ok = yield from self._wait(self._ports_ready, self.cfg.connect_timeout_s)
+        self._note_wait("")
+        if not ok:
+            names = [b.name for b in (self.motion, self.scan) if not getattr(b.port, "ready", True)]
+            raise _JobAbort(f"The {' and '.join(names)} did not finish setting up.", passive=True)
+        for b in (self.motion, self.scan):
             b.sync.reset()
             b.link.send("identify")
             for _ in range(3):
@@ -942,19 +981,10 @@ class PrintService:
             raise _JobAbort(f"The {' and '.join(names)} did not answer.", passive=True)
         m = self.map
         send = self.motion.link.send
-        for name, p in self.axes.config_messages():
+        # the one config list (boardmap.motion_config_messages): steppers, bed-ready, permit, stepper enables (all
+        # off), heaters with their max_duration and thermistor windows; a heater with no sensor is held off
+        for name, p in motion_config_messages(self.machine, m, {c.name: c for c in self.group.channels}):
             send(name, **p)
-        send("config_digital_out", oid=m.bed_ready_out, value=0)
-        send("config_digital_out", oid=m.permit_out, value=0)
-        channels = {c.name: c for c in self.group.channels}
-        for name, pwm, adc in m.heaters:
-            ch = channels.get(name)
-            if ch is not None:
-                send("config_pwm", **ch.pwm_config(pwm, MOTION_HZ))
-                if adc is not None:
-                    send("config_analog_in", **ch.analog_in_config(adc, MOTION_HZ))
-            else:  # no sensor: the output is configured and held off
-                send("config_pwm", oid=pwm, max_duration=round(3.0 * MOTION_HZ), shutdown_value=0)
         self._scan_config()
         for oid in m.all_inputs:
             send("endstop_home", oid=oid, stepper_oid=0, clock=0, sample_ticks=1, sample_count=0, pin_value=1)
@@ -971,8 +1001,22 @@ class PrintService:
         self._send_out(m.permit_out, 1)
         self._event("Both boards answered. Shut the doors and press the reset button on the machine.")
 
+    def _ports_ready(self) -> bool:
+        """Both ports set up (a byte port always is). A port that reports an error ends the job with its reason."""
+        for b in (self.motion, self.scan):
+            err = getattr(b.port, "error", None)
+            if err:
+                raise _JobAbort(f"The {b.name} can't be used: {err}", passive=True)
+        return all(getattr(b.port, "ready", True) for b in (self.motion, self.scan))
+
+    def _enable_motors(self, on: bool) -> None:
+        """Stepper driver enables (their pins are active low on the Octopus; the board map handles that)."""
+        if self.connected and self.motion_shutdown is None:
+            for oid in self.map.enable_outs:
+                self._send_out(oid, 1 if on else 0)
+
     def _send_out(self, oid: int, value: int) -> int:
-        clock = self.motion.clock(self.now) + round(self.cfg.output_lead_s * MOTION_HZ)
+        clock = self.motion.clock(self.now) + round(self.output_lead_s * MOTION_HZ)
         self.motion.link.send("set_digital_out", oid=oid, clock=clock & MASK32, value=value)
         if oid == self.map.bed_ready_out:
             self._bed_ready_sched = (self._bed_ready_sched + [(clock, value)])[-4:]
@@ -1050,6 +1094,7 @@ class PrintService:
     def _home_all(self):
         yield from self._gate("HOME")
         self._set_state("HOMING", "Homing both beds and the recoater.")
+        self._enable_motors(True)  # before the first step: the moves start move_lead_s after this
         ax, m, cfg = self.axes, self.map, self.cfg
         vb = cfg.home_speed_beds or self.machine.build.speed
         drives = [(ax.build, m.build_endstop, vb), (ax.feed, m.feed_endstop, min(vb, self.machine.feed.speed))]
@@ -1206,6 +1251,7 @@ class PrintService:
                 self._plans[layer] = plan_layer(
                     scan_layer, self.cal, self.delays, SCAN_TICK_HZ, self.machine.laser.max_power,
                     laser_on=self.laser_enabled, dwell_limit_ticks=self.cfg.scan.dwell_limit_ticks,
+                    dwell_move=self.cfg.scan.dwell_move,
                 )  # fmt: skip
             except (BundleError, ScanError) as e:
                 raise _JobAbort(f"Laser layer {layer} can't be planned: {e}") from e
@@ -1320,6 +1366,12 @@ class PrintService:
                 if outcome == "done":
                     break
                 if not self._pause_wanted:
+                    # the laser board sees its interlock and bed-ready wires at once; the motor board's report of
+                    # the same cause (a door, the chain, the bed-ready line) can come a few ms later (stock Klipper
+                    # debounces its inputs over two 2 ms samples). Give it input_grace_s so the Supervisor, still
+                    # in SCAN, can latch the real fault; the light is already off, so the wait changes nothing.
+                    yield from self._wait(lambda: bool(self._pause_wanted), self.cfg.input_grace_s, 0.005)
+                if not self._pause_wanted:
                     self._pause_wanted = {
                         PAUSED: "The laser board paused the layer: its interlock or bed-ready input dropped.",
                         ABORTED: "The laser board aborted the layer.",
@@ -1404,7 +1456,7 @@ class PrintService:
     def _send_heat_off(self) -> None:
         if not self.connected or self.motion_shutdown is not None:
             return
-        clock = self.motion.clock(self.now) + round(self.cfg.output_lead_s * MOTION_HZ)
+        clock = self.motion.clock(self.now) + round(self.output_lead_s * MOTION_HZ)
         for name, oid, _ in self.map.heaters:
             self.motion.link.send("set_pwm", oid=oid, clock=clock & MASK32, value=0)
             self._pwm_sent[name] = 0
@@ -1413,6 +1465,7 @@ class PrintService:
         self._heat_off()
         if self.connected and self.motion_shutdown is None:
             self._send_out(self.map.permit_out, 0)
+            self._enable_motors(False)
         self.outcome = outcome
         if outcome != "DONE" and not self.outcome_reason:
             self.outcome_reason = message

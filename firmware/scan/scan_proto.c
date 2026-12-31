@@ -18,7 +18,7 @@ static const scan_msg_def_t defs[] = {
     {SCAN_MSG_GET_CLOCK, 0, {0}},
     {SCAN_MSG_HEARTBEAT, 1, {SCAN_T_U32}},
     {SCAN_MSG_EMERGENCY_STOP, 0, {0}},
-    {SCAN_MSG_SCAN_CONFIG, 3, {SCAN_T_U16, SCAN_T_U32, SCAN_T_U32}},
+    {SCAN_MSG_SCAN_CONFIG, 4, {SCAN_T_U16, SCAN_T_U32, SCAN_T_U32, SCAN_T_U16}},
     {SCAN_MSG_LAYER_BEGIN, 3, {SCAN_T_U32, SCAN_T_U32, SCAN_T_U32}},
     {SCAN_MSG_SEG, 5, {SCAN_T_U8, SCAN_T_U16, SCAN_T_U16, SCAN_T_U32, SCAN_T_U16}},
     {SCAN_MSG_LAYER_COMMIT, 1, {SCAN_T_U32}},
@@ -143,7 +143,7 @@ int scan_proto_dispatch(scan_t *s, const uint8_t *payload, size_t len)
             scan_cmd_emergency_stop(s);
             break;
         case SCAN_MSG_SCAN_CONFIG:
-            scan_cmd_config(s, v[0], v[1], v[2]);
+            scan_cmd_config(s, v[0], v[1], v[2], v[3]);
             break;
         case SCAN_MSG_LAYER_BEGIN:
             scan_cmd_layer_begin(s, v[0], v[1], v[2]);

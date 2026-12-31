@@ -18,6 +18,7 @@ import pytest
 
 from xeroform.job.profile import MachineProfile
 from xeroform.machine import firmware_images as fw
+from xeroform.machine.boardmap import BoardMap, MotionShutdown, motion_config_messages
 from xeroform.machine.commands import MOTION, MOTION_HZ, SCAN_CRC32, SCAN_SHA256
 from xeroform.machine.klipper_mcu import (
     IDENTIFY_FORMAT,
@@ -56,7 +57,7 @@ from xeroform.machine.klipper_mcu import (
 )
 from xeroform.machine.motion import axes_from_profile, homing_messages
 from xeroform.machine.protocol import Deframer, frame
-from xeroform.machine.thermal import HeaterChannel, Thermistor
+from xeroform.machine.thermal import Thermistor
 
 MASK = 0xFFFF_FFFF
 
@@ -102,6 +103,9 @@ FIXTURE_COMMANDS = [
     "config_spi oid=%c pin=%u cs_active_high=%c",
     "spi_set_bus oid=%c spi_bus=%u mode=%u rate=%u",
     "config_buttons oid=%c button_count=%c",
+    "buttons_add oid=%c pos=%c pin=%u pull_up=%c",
+    "buttons_query oid=%c clock=%u rest_ticks=%u retransmit_count=%c invert=%c",
+    "buttons_ack oid=%c count=%c",
 ]
 FIXTURE_RESPONSES = [
     "config is_config=%c crc=%u is_shutdown=%c move_count=%hu",
@@ -117,6 +121,7 @@ FIXTURE_RESPONSES = [
     "analog_in_state oid=%c next_clock=%u values=%*s",
     "tmcuart_response oid=%c read=%*s",
     "pong data=%*s",
+    "buttons_state oid=%c ack_count=%c state=%*s",
 ]
 FIXTURE_OUTPUT = ["Got %u bytes at %c%%"]
 STATIC_STRINGS = [
@@ -195,22 +200,15 @@ def fixture_kd(seed: int = 0, **kw) -> KlipperDictionary:
 
 
 def tenth_config(machine: MachineProfile | None = None) -> list[tuple[str, dict]]:
-    m = machine or MachineProfile()
-    cfg = list(axes_from_profile(m).config_messages())
-    for i, h in enumerate(m.heaters):
-        cfg.append(("config_pwm", HeaterChannel(h.name, h.group, 30.0, 1.0, 100.0, max_temp=h.max_temp).pwm_config(i)))
-    n = 0
-    for h in m.heaters:
-        if h.sensor:
-            ch = HeaterChannel(h.name, h.group, 30.0, 1.0, 100.0, max_temp=h.max_temp)
-            cfg.append(("config_analog_in", ch.analog_in_config(n)))
-            n += 1
-    lo, hi = Thermistor().adc_window(0.0, 150.0)
-    cfg.append(("config_analog_in", {"oid": n, "sample_ticks": round(0.3 * MOTION_HZ), "min_value": lo,
-                                     "max_value": hi, "range_check_count": 4}))  # fmt: skip
-    for d in range(6):
-        cfg.append(("config_digital_out", {"oid": d, "value": 0}))
-    return cfg
+    """The service's own config list (boardmap.motion_config_messages): one source for both."""
+    return motion_config_messages(machine or MachineProfile())
+
+
+BM = BoardMap.for_profile(MachineProfile())  # the oids the service sends (boardmap.BoardMap)
+BED_READY, PERMIT, BUILD_ENABLE = BM.bed_ready_out, BM.permit_out, BM.enable_outs[0]
+BUILD_END, FEED_END = BM.build_endstop, BM.feed_endstop
+HEATER = [p for _, p, _ in BM.heaters]
+ADC = [a for _, _, a in BM.heaters if a is not None]
 
 
 def make_adapter(seed: int = 0, layout: MotionLayout | None = None, **kw) -> KlipperMotionAdapter:
@@ -758,7 +756,12 @@ def test_config_uses_octopus_pins_and_tenth_windows():
     assert all(f["value"] == 1 and f["default_value"] == 1 and f["max_duration"] == 0 for f in enables.values())
     deadman = [f for n, f in cmds if n == "config_digital_out" and f["pin"] in ("PE8", "PE9")]
     assert len(deadman) == 2 and all(f["max_duration"] == MOTION_HZ for f in deadman)
-    assert [f["pin"] for n, f in cmds if n == "config_analog_in"] == ["PF4", "PF5", "PF6", "PF7", "PF3"]
+    assert [f["pin"] for n, f in cmds if n == "config_analog_in"] == ["PF4", "PF5", "PF6", "PF7"]  # no chamber
+    # the thirteen safety inputs are two buttons objects (the firmware takes at most 8 pins each)
+    assert [f["button_count"] for n, f in cmds if n == "config_buttons"] == [8, 5]
+    adds = [f for n, f in ad.init_commands(10**9) if n == "buttons_add"]
+    assert [f["pin"] for f in adds] == [w.pin.lstrip("^!") for w in BM.wires_of("input")]
+    assert all(f["pull_up"] == (w.pin.startswith("^")) for f, w in zip(adds, BM.wires_of("input")))
     assert ad.kd.encode("finalize_config", **cfg.finalize[1])
     for n, f in cmds:
         ad.kd.encode(n, **f)  # every command encodes with the board's own ids
@@ -796,10 +799,10 @@ def test_config_crc_is_stable_and_sensitive():
     flipped = tenth_config()
     flipped[0] = ("config_stepper", {"oid": 0, "invert_dir": 1})
     assert make_adapter(0).build_config(flipped).crc == base
-    longer = [(n, dict(f, max_duration=f["max_duration"] + 1)) if n == "config_pwm" and f["oid"] == 1 else (n, f)
+    longer = [(n, dict(f, max_duration=f["max_duration"] + 1)) if n == "config_pwm" and f["oid"] == HEATER[1] else (n, f)
               for n, f in tenth_config()]  # fmt: skip
     assert make_adapter(0).build_config(longer).crc != base
-    window = [(n, dict(f, max_value=f["max_value"] - 50)) if n == "config_analog_in" and f["oid"] == 0 else (n, f)
+    window = [(n, dict(f, max_value=f["max_value"] - 50)) if n == "config_analog_in" and f["oid"] == ADC[0] else (n, f)
               for n, f in tenth_config()]  # fmt: skip
     # the ADC window is sent after finalize with query_analog_in (it carries a start clock), at every connect,
     # so it isn't part of the CRC, as in Klipper; it still reaches the board
@@ -862,15 +865,15 @@ def test_every_motion_host_message_has_a_translation():
         "reset_step_clock": {"oid": 0, "clock": 1000},
         "queue_step": {"oid": 0, "interval": 9000, "count": 10, "add": -3},
         "endstop_home": {
-            "oid": 0,
+            "oid": BUILD_END,
             "stepper_oid": 0,
             "clock": 2000,
             "sample_ticks": 2700,
             "sample_count": 4,
             "pin_value": 1,
         },  # fmt: skip
-        "set_pwm": {"oid": 0, "clock": 3000, "value": 32768},
-        "set_digital_out": {"oid": 4, "clock": 4000, "value": 1},
+        "set_pwm": {"oid": HEATER[0], "clock": 3000, "value": 32768},
+        "set_digital_out": {"oid": PERMIT, "clock": 4000, "value": 1},
         "query_stepper": {"oid": 0},
     }
     for cmd in MOTION:
@@ -927,10 +930,10 @@ def test_homing_translation_keepalive_and_trigger():
     ad = _ready_adapter()
     hz = MOTION_HZ
     plan = axes.feed.home_plan(10**9, hz)
-    msgs = homing_messages(plan, endstop_oid=1, hz=hz)
+    msgs = homing_messages(plan, endstop_oid=FEED_END, hz=hz)
     home = ad.translate(*msgs[0])
     assert [n for n, _ in home] == ["trsync_start", "stepper_stop_on_trigger", "trsync_set_timeout", "endstop_home"]
-    tr, e = ad.k_trsync[1], ad.k_endstop[1]
+    tr, e = ad.k_trsync[FEED_END], ad.k_endstop[FEED_END]
     assert home[1][1] == {"oid": ad.k_stepper[1], "trsync_oid": tr}
     eh = home[3][1]
     assert eh["trsync_oid"] == tr and eh["trigger_reason"] == REASON_ENDSTOP_HIT and eh["pin_value"] == 1
@@ -942,18 +945,29 @@ def test_homing_translation_keepalive_and_trigger():
     # keep-alive: each report while it can trigger is answered with a later timeout
     r = ad.handle("trsync_state", {"oid": tr, "can_trigger": 1, "trigger_reason": 0, "clock": 10**9 + 5})
     assert r.replies == [("trsync_set_timeout", {"oid": tr, "clock": 10**9 + 5 + round(0.25 * hz)})]
-    # trigger: ask for the exact time, disarm; then the time arrives
+    # trigger: end it the way Klipper's host does (stop the trsync, whose report timer runs on after firing, stop
+    # the endstop, then read the endstop's wake time); then the time arrives
     r = ad.handle(
         "trsync_state", {"oid": tr, "can_trigger": 0, "trigger_reason": REASON_ENDSTOP_HIT, "clock": 2 * 10**9}
     )
-    assert [n for n, _ in r.replies] == ["endstop_query_state", "endstop_home"] and r.replies[1][1]["sample_count"] == 0
+    assert [n for n, _ in r.replies] == ["trsync_trigger", "endstop_home", "endstop_query_state"]
+    assert r.replies[0][1] == {"oid": tr, "reason": REASON_HOST_REQUEST} and r.replies[1][1]["sample_count"] == 0
+    r2 = ad.handle("trsync_state", {"oid": tr, "can_trigger": 0, "trigger_reason": REASON_ENDSTOP_HIT, "clock": 0})
+    assert r2.motion == [] and r2.replies == []  # the trsync_trigger answer (clock 0): already handled
     assert r.motion == []
     rest = round(100e-6 * hz)
     r = ad.handle("endstop_state", {"oid": e, "homing": 1, "next_clock": 1_900_000_000 + rest, "pin_value": 1})
-    assert r.motion == [("endstop_state", {"oid": 1, "triggered": 1, "clock": 1_900_000_000})]
-    # stop by host
+    assert r.motion == [("endstop_state", {"oid": FEED_END, "triggered": 1, "clock": 1_900_000_000})]
+    # a pin read after the homing ended asks for the pin only: poking the spent trsync would answer with the old
+    # trigger and read as a second one (it used to, and masked the switch's real state at the park check)
+    assert ad.translate("endstop_home", dict(msgs[0][1], sample_count=0)) == [("endstop_query_state", {"oid": e})]
+    r = ad.handle("trsync_state", {"oid": tr, "can_trigger": 0, "trigger_reason": REASON_ENDSTOP_HIT, "clock": 5})
+    assert r.motion == [] and r.replies == []
+    # stop by host, during a homing: trigger the trsync, stop the endstop, then read the pin
+    ad.translate(*msgs[0])
     stop = ad.translate("endstop_home", dict(msgs[0][1], sample_count=0))
     assert stop[0] == ("trsync_trigger", {"oid": tr, "reason": REASON_HOST_REQUEST}) and stop[1][1]["sample_count"] == 0
+    assert stop[2] == ("endstop_query_state", {"oid": e})
     assert ad.untranslate(*stop[1]) is None
     with pytest.raises(KlipperError, match="wired to stop"):
         ad.translate("endstop_home", dict(msgs[0][1], stepper_oid=2))
@@ -961,11 +975,12 @@ def test_homing_translation_keepalive_and_trigger():
 
 def test_homing_deadman_expiry_reports_no_trigger():
     ad = _ready_adapter()
-    ad.translate("endstop_home", {"oid": 2, "stepper_oid": 2, "clock": 5000, "sample_ticks": 100, "sample_count": 2,
-                                  "pin_value": 1})  # fmt: skip
-    tr = ad.k_trsync[2]
+    left = BM.park_endstops[0]
+    ad.translate("endstop_home", {"oid": left, "stepper_oid": 2, "clock": 5000, "sample_ticks": 100,
+                                  "sample_count": 2, "pin_value": 1})  # fmt: skip
+    tr = ad.k_trsync[left]
     r = ad.handle("trsync_state", {"oid": tr, "can_trigger": 0, "trigger_reason": REASON_COMMS_TIMEOUT, "clock": 77})
-    assert r.motion == [("endstop_state", {"oid": 2, "triggered": 0, "clock": 77})]
+    assert r.motion == [("endstop_state", {"oid": left, "triggered": 0, "clock": 77})]
     assert any("deadman" in e for e in r.events)
     assert ad.handle("trsync_state", {"oid": tr, "can_trigger": 1, "trigger_reason": 0, "clock": 80}).replies == []
 
@@ -985,29 +1000,29 @@ def test_pwm_and_digital_outputs_round_trip(hardware):
     for _ in range(200):
         v = rng.choice([0, 65535, rng.randrange(65536)])
         clock += rng.randrange(1, 10**6)
-        ((kname, kf),) = ad.translate("set_pwm", {"oid": 2, "clock": clock, "value": v})
+        ((kname, kf),) = ad.translate("set_pwm", {"oid": HEATER[2], "clock": clock, "value": v})
         assert kname == ("queue_pwm_out" if hardware else "queue_digital_out")
         back = ad.untranslate(kname, kf)
         step = 65535 / 32768 if hardware else 65535 / round(0.1 * MOTION_HZ)
-        assert back[0] == "set_pwm" and back[1]["oid"] == 2 and back[1]["clock"] == clock
+        assert back[0] == "set_pwm" and back[1]["oid"] == HEATER[2] and back[1]["clock"] == clock
         assert abs(back[1]["value"] - v) <= step / 2 + 1
         if v == 0:
             assert kf.get("value", kf.get("on_ticks")) == 0
     with pytest.raises(KlipperError, match="time order"):
-        ad.translate("set_pwm", {"oid": 2, "clock": clock, "value": 5})
+        ad.translate("set_pwm", {"oid": HEATER[2], "clock": clock, "value": 5})
     if hardware:  # an inverted hardware PWM pin gets the complement
         inv = dc_replace(lay, pwm=tuple(PwmLine(p.tenth_oid, p.name, PinSpec(p.pin.name, invert=True), hardware=True)
                                         for p in lay.pwm))  # fmt: skip
         ad2 = KlipperMotionAdapter(fixture_kd(), inv)
         ad2.build_config(tenth_config())
         ad2.widen = ClockWidener(0).widen
-        ((_, kf2),) = ad2.translate("set_pwm", {"oid": 1, "clock": 10, "value": 0})
+        ((_, kf2),) = ad2.translate("set_pwm", {"oid": HEATER[1], "clock": 10, "value": 0})
         assert kf2["value"] == 32768 and ad2.untranslate("queue_pwm_out", kf2)[1]["value"] == 0
     # stepper enable: inverted pin, Tenth 1 = enabled = pin low
-    ((kname, kf),) = ad.translate("set_digital_out", {"oid": 0, "clock": 5000, "value": 1})
+    ((kname, kf),) = ad.translate("set_digital_out", {"oid": BUILD_ENABLE, "clock": 5000, "value": 1})
     assert kname == "queue_digital_out" and kf["on_ticks"] == 0
-    assert ad.untranslate(kname, kf) == ("set_digital_out", {"oid": 0, "clock": 5000, "value": 1})
-    ((kname, kf),) = ad.translate("set_digital_out", {"oid": 4, "clock": 5000, "value": 1})
+    assert ad.untranslate(kname, kf) == ("set_digital_out", {"oid": BUILD_ENABLE, "clock": 5000, "value": 1})
+    ((kname, kf),) = ad.translate("set_digital_out", {"oid": BED_READY, "clock": 5000, "value": 1})
     assert kf["on_ticks"] == 1
 
 
@@ -1015,15 +1030,16 @@ def test_keepalive_refreshes_only_live_deadman_outputs():
     ad = _ready_adapter()
     base = 10**10
     assert ad.translate("heartbeat", {"clock": (base + 100) & MASK}) == [("get_clock", {})]
-    ad.translate("set_pwm", {"oid": 0, "clock": (base + 1000) & MASK, "value": 40000})
-    ad.translate("set_digital_out", {"oid": 5, "clock": (base + 2000) & MASK, "value": 1})  # permit on
-    ad.translate("set_digital_out", {"oid": 0, "clock": (base + 2000) & MASK, "value": 1})  # enable: no deadman
+    ad.translate("set_pwm", {"oid": HEATER[0], "clock": (base + 1000) & MASK, "value": 40000})
+    ad.translate("set_digital_out", {"oid": PERMIT, "clock": (base + 2000) & MASK, "value": 1})  # permit on
+    ad.translate("set_digital_out", {"oid": BUILD_ENABLE, "clock": (base + 2000) & MASK, "value": 1})  # no deadman
     out = ad.translate("heartbeat", {"clock": (base + 1500) & MASK})
     assert out[0] == ("get_clock", {})
     names = {(n, f["oid"]) for n, f in out[1:]}
-    assert names == {("queue_digital_out", ad.k_pwm[0]), ("queue_digital_out", ad.k_digital[5])}
+    assert names == {("queue_digital_out", ad.k_pwm[HEATER[0]]), ("queue_digital_out", ad.k_digital[PERMIT])}
     clocks = {f["oid"]: f["clock"] for n, f in out[1:]}
-    assert clocks[ad.k_pwm[0]] == (base + 1500) & MASK and clocks[ad.k_digital[5]] == (base + 2001) & MASK
+    assert clocks[ad.k_pwm[HEATER[0]]] == (base + 1500) & MASK
+    assert clocks[ad.k_digital[PERMIT]] == (base + 2001) & MASK
 
 
 def test_responses_to_motion():
@@ -1033,14 +1049,14 @@ def test_responses_to_motion():
         raw16 = th.adc_from_temp(temp)
         s = round(raw16 * 4095 / 65535) * 8
         r = ad.handle(
-            "analog_in_state", {"oid": ad.k_analog[0], "next_clock": 10**8, "values": s.to_bytes(2, "little")}
+            "analog_in_state", {"oid": ad.k_analog[ADC[0]], "next_clock": 10**8, "values": s.to_bytes(2, "little")}
         )
         ((name, f),) = r.motion
-        assert name == "analog_in_state" and f["oid"] == 0 and f["clock"] == 10**8 - round(0.3 * MOTION_HZ)
+        assert name == "analog_in_state" and f["oid"] == ADC[0] and f["clock"] == 10**8 - round(0.3 * MOTION_HZ)
         assert abs(th.temp_from_adc(f["value"]) - temp) < 0.2
     # several readings in one report
     vals = b"".join(int(v).to_bytes(2, "little") for v in (100, 200, 300))
-    r = ad.handle("analog_in_state", {"oid": ad.k_analog[1], "next_clock": 10**9, "values": vals})
+    r = ad.handle("analog_in_state", {"oid": ad.k_analog[ADC[1]], "next_clock": 10**9, "values": vals})
     rest = round(0.3 * MOTION_HZ)
     assert [f["clock"] for _, f in r.motion] == [10**9 - 3 * rest, 10**9 - 2 * rest, 10**9 - rest]
     assert ad.handle("clock", {"clock": 55}).motion == [("clock", {"clock": 55})]
@@ -1053,16 +1069,32 @@ def test_responses_to_motion():
         ad.handle("stepper_position", {"oid": 200, "pos": 1})
 
 
-def test_moves_done_is_made_on_the_host():
+def test_moves_done_needs_the_board_to_confirm_every_count():
+    """Klipper's firmware sends nothing when a queue empties. The host reports moves_done only when the board's own
+    stepper_get_position, asked after the last step, equals what was sent; a wrong count never drains."""
     ad = _ready_adapter()
     ad.widen = ClockWidener(0).widen
     ad.translate("reset_step_clock", {"oid": 1, "clock": 1000})
     ad.translate("set_next_step_dir", {"oid": 1, "dir": 1})
     ad.translate("queue_step", {"oid": 1, "interval": 100, "count": 10, "add": 2})
     last = 1000 + 10 * 100 + 2 * 45
-    assert ad.moves_done(last - 1) == []
-    assert ad.moves_done(last) == [("moves_done", {"clock": last})]
-    assert ad.moves_done(last + 5) == []
+    assert ad.drain_due(1) == last and ad.pending == {1}
+    assert ad.moves_done() == []  # nothing confirmed yet, however late it is
+    gen = ad._gen[1]
+    assert ad.drain_reply(1, 10, gen) == []  # first count after power-up: taken as it is
+    assert ad.pending == set() and ad.moves_done() == [("moves_done", {"clock": last})]
+    assert ad.moves_done() == []  # once per batch
+    # the next move: an answer to a query sent before it (an older generation) proves nothing
+    ad.translate("queue_step", {"oid": 1, "interval": 100, "count": 5, "add": 0})
+    assert ad.drain_reply(1, 10, gen) == [] and ad.pending == {1}
+    assert ad.drain_reply(1, 15, ad._gen[1]) == [] and ad.moves_done() == [("moves_done", {"clock": last + 500})]
+    # a count that disagrees: drain_failed, never moves_done, and bed-ready stays refused
+    ad.translate("set_next_step_dir", {"oid": 1, "dir": 0})
+    ad.translate("queue_step", {"oid": 1, "interval": 100, "count": 5, "add": 0})
+    assert ad.drain_reply(1, 15, ad._gen[1])  # expected 10: the board kept 5 steps it was told to undo
+    assert 1 in ad.drain_failed and ad.moves_done() == []
+    with pytest.raises(KlipperError, match="didn't end where it was sent"):
+        ad.translate("set_digital_out", {"oid": BED_READY, "clock": 10**6, "value": 1})
     with pytest.raises(KlipperError, match="count"):
         ad.translate("queue_step", {"oid": 1, "interval": 100, "count": 0, "add": 0})
 
@@ -1272,7 +1304,7 @@ def test_session_connects_configures_and_runs_over_a_lossy_link(seed):
     # thermistor reports arrive as MOTION readings that read back to the right temperature
     rig.run_until(lambda: sum(n == "analog_in_state" for n, _ in s.motion) >= 10, 3.0)
     readings = [(f["oid"], f["value"]) for n, f in s.motion if n == "analog_in_state"]
-    by_oid = {0: 165.0, 1: 140.0, 2: 120.0, 3: 100.0, 4: 60.0}
+    by_oid = dict(zip(ADC, (165.0, 140.0, 120.0, 100.0)))
     assert {o for o, _ in readings} == set(by_oid)
     for oid, value in readings:
         assert abs(Thermistor().temp_from_adc(value) - by_oid[oid]) < 0.5
@@ -1288,8 +1320,9 @@ def test_session_connects_configures_and_runs_over_a_lossy_link(seed):
     rig.run_until(lambda: s.link.idle, 2.0)
     want = [s.adapter.translate.__self__.untranslate(n, f) for n, f in mcu.log]
     assert want == plan.messages()
-    # host-made moves_done once the last step is past
+    # moves_done once the board's own position, asked after the last step, matches what was sent
     rig.run_until(lambda: any(n == "moves_done" for n, _ in s.motion), 3.0)
+    assert any(n == "stepper_get_position" for n, _ in mcu.log) or s.adapter.pending == set()
     assert any(n == "moves_done" for n, _ in s.motion)
     # MOTION get_clock is answered from the session's estimate; heartbeat sends only output refreshes
     assert s.send_motion("get_clock") == [] and s.motion[-1][0] == "clock"
@@ -1298,11 +1331,11 @@ def test_session_connects_configures_and_runs_over_a_lossy_link(seed):
     assert all(n != "get_clock" for n, _ in hb)
     # a timed message too close to now is refused before it can shut the board down
     with pytest.raises(ClockError, match="ms ahead"):
-        s.send_motion("set_pwm", {"oid": 0, "clock": s.clock_now() & MASK, "value": 1000})
+        s.send_motion("set_pwm", {"oid": HEATER[0], "clock": s.clock_now() & MASK, "value": 1000})
     # emergency stop: the board shuts down and Tenth hears it as a MOTION shutdown
     s.send_motion("emergency_stop")
     rig.run_until(lambda: any(n == "shutdown" for n, _ in s.motion), 1.0)
-    assert ("shutdown", {"clock": s.motion[-1][1]["clock"], "reason": 1}) in s.motion
+    assert ("shutdown", {"clock": s.motion[-1][1]["clock"], "reason": int(MotionShutdown.EMERGENCY_STOP)}) in s.motion
 
 
 def test_session_homes_with_the_trsync_deadman():
@@ -1313,17 +1346,17 @@ def test_session_homes_with_the_trsync_deadman():
     axes = axes_from_profile(MachineProfile())
     start = s.clock_now() + MOTION_HZ // 5
     plan = axes.build.home_plan(start, MOTION_HZ, distance_mm=5.0)
-    mcu.switch_at[s.adapter.k_endstop[0]] = start + int(0.6 * MOTION_HZ)
-    for n, f in homing_messages(plan, endstop_oid=0, hz=MOTION_HZ):
+    mcu.switch_at[s.adapter.k_endstop[BUILD_END]] = start + int(0.6 * MOTION_HZ)
+    for n, f in homing_messages(plan, endstop_oid=BUILD_END, hz=MOTION_HZ):
         s.send_motion(n, f)
     rig.run_until(lambda: any(n == "endstop_state" for n, _ in s.motion), 3.0)
     hits = [f for n, f in s.motion if n == "endstop_state"]
     assert hits and hits[0]["triggered"] == 1
     trig = s.adapter.widen(hits[0]["clock"])
-    sw = mcu.switch_at[s.adapter.k_endstop[0]]
+    sw = mcu.switch_at[s.adapter.k_endstop[BUILD_END]]
     assert 0 <= trig - sw <= round(100e-6 * MOTION_HZ)  # first sample after the switch closed
     assert sum(n == "trsync_set_timeout" for n, _ in mcu.log) >= 5  # the host kept the deadman alive
-    assert mcu.trsync[s.adapter.k_trsync[0]]["can"] == 0
+    assert mcu.trsync[s.adapter.k_trsync[BUILD_END]]["can"] == 0
 
 
 def test_session_refuses_firmware_without_what_it_needs_and_configures_nothing():

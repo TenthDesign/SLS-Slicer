@@ -67,23 +67,22 @@ def test_laser_link_lost_between_scans_does_not_hang_the_job(plain):
 # service.py + protocol.py: a second job on boards that stayed powered
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="_connect() resets the host's Link to sequence 0, but nothing resets the board's link, so the second "
-    "job's blocks are out of sequence and the boards never answer (protocol.Link.reset says both ends must reset "
-    "together; there is no resync message or Klipper-style seq learning)",
-)
 def test_a_second_job_runs_on_the_same_powered_boards(tmp_path):
+    """Fixed: _connect() now calls Link.restart(), a SYNC / SYNC_ACK handshake both boards' links obey, so each
+    job starts both sequences at 0 on boards that kept the last job's link state (third job too, for good measure)."""
     job, machine = demo_job(seed=4, base=2, scanned=2, cover=1)
     path = write_bundle(job, machine, tmp_path / "short.tenthjob")
     sim = Simulator(machine, seed=7, operator=Operator(resume_after_s=2.0))
     svc = PrintService(machine, sim.motion_port, sim.scan_port, ServiceConfig(allow_laser=True, preheat_rate=0))
-    for _ in range(2):
+    for n in range(3):
         assert svc.load(path)
         sim.temp_targets = dict(svc.bundle.process["temps"])
         svc.start()
         sim.run(svc, stop=lambda: svc.finished, until=sim.t + 900.0)
         assert svc.state == "DONE", svc.outcome_reason
+        assert sim.scan.link.stats.syncs_obeyed == n + 1 and sim.motion.link.stats.syncs_obeyed == n + 1
+        assert svc.scan.link.stats.syncs_completed == n + 1 and svc.motion.link.stats.syncs_completed == n + 1
+    assert sim.violations == []
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -106,15 +105,13 @@ def test_cli_fails_when_the_sim_saw_light_with_a_precondition_false(capsys):
 
 
 # ---------------------------------------------------------------------------------------------------------------------
-# klipper_mcu.py vs service.py: the stock-Klipper path is not wired to what the service sends
+# klipper_mcu.py vs service.py: the stock-Klipper path wasn't wired to what the service sends (fixed: one table,
+# boardmap.BoardMap, for both; see also tests/test_machine_klipper_sim.py, which runs whole jobs on that path)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="klipper_mcu.layout_from_profile numbers oids its own way (endstops 0-3, pwm 0-4, digital 0-5) and has "
-    "no lines for the 13 safety inputs; service.BoardMap uses endstops 10-13, inputs 14-26, pwm 30+, outputs 50/51",
-)
 def test_every_oid_the_service_uses_exists_in_the_klipper_layout():
+    """Fixed: layout_from_profile is built from boardmap.BoardMap, which the service uses too; the 13 safety inputs
+    are Klipper buttons lines (EndstopLine with no stepper)."""
     _, machine = demo_job()
     bm = BoardMap.for_profile(machine)
     lay = layout_from_profile(machine)
@@ -129,24 +126,21 @@ def _adapter():
     return _ready_adapter()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="the service reads every input with endstop_home sample_count=0 and waits for endstop_state; the adapter "
-    "sends trsync_trigger + endstop_home(sample_count 0), to which stock Klipper sends no endstop_state",
-)
 def test_an_input_query_through_the_klipper_adapter_asks_the_board_for_the_pin():
+    """Fixed: a homing switch is read with endstop_query_state (Klipper answers it with a fresh pin read). The oid
+    is the build bed's switch, named through BoardMap now that the adapter uses the service's oids (it was the
+    literal 0, the old layout's number for the same switch)."""
+    oid = BoardMap.for_profile(demo_job()[1]).build_endstop
     out = _adapter().translate(
-        "endstop_home", {"oid": 0, "stepper_oid": 0, "clock": 0, "sample_ticks": 1, "sample_count": 0, "pin_value": 1}
+        "endstop_home", {"oid": oid, "stepper_oid": 0, "clock": 0, "sample_ticks": 1, "sample_count": 0, "pin_value": 1}
     )
     assert "endstop_query_state" in [name for name, _ in out]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="the safety case leans on the motor board holding bed-ready low while steps are queued (sim's "
-    "SimMotionMCU.bed_ready_pin); stock Klipper has no such rule and the adapter passes bed-ready on regardless",
-)
 def test_the_klipper_path_keeps_bed_ready_low_while_a_bed_has_steps_queued():
+    """Fixed, as a design change: stock Klipper can't hold bed-ready, so the line runs through both park switches
+    and the lower-door switch (wiring), and the host refuses bed-ready on until the board's own positions confirm
+    every queue drained (klipper_mcu.KlipperMotionAdapter)."""
     ad = _adapter()
     bed_ready = next(d.tenth_oid for d in ad.layout.digital if d.name == "bed_ready")
     ad.translate("reset_step_clock", {"oid": 0, "clock": 1000})
@@ -155,13 +149,8 @@ def test_the_klipper_path_keeps_bed_ready_low_while_a_bed_has_steps_queued():
         ad.translate("set_digital_out", {"oid": bed_ready, "clock": 2000, "value": 1})
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="klipper_mcu.SHUTDOWN_REASONS and service.MotionShutdown number shutdowns differently (Klipper's "
-    "'Command request' is 1, which the service reads as HEARTBEAT_LOST; 4, 5 and 6 disagree too), so the operator "
-    "is told the wrong cause. Every shutdown still aborts the job",
-)
 def test_klipper_shutdown_codes_mean_the_same_to_the_service():
+    """Fixed: SHUTDOWN_REASONS maps Klipper's strings straight onto boardmap.MotionShutdown."""
     assert MotionShutdown(SHUTDOWN_REASONS["Command request"]) is MotionShutdown.EMERGENCY_STOP
     assert MotionShutdown(SHUTDOWN_REASONS["Can't reset time when stepper active"]) is MotionShutdown.RESET_WHILE_MOVING
     assert MotionShutdown(SHUTDOWN_REASONS["Timer too close"]) is MotionShutdown.TIMER_TOO_CLOSE
@@ -171,11 +160,13 @@ def test_klipper_shutdown_codes_mean_the_same_to_the_service():
 # scanmcu.py (and scan_core.c, which matches it tick for tick): guards that trust the host too much
 
 
-def _armed_board(dwell=50, watchdog=25_000):
+def _armed_board(dwell=50, watchdog=25_000, move=16):
     b = ScanController()
     b.set_inputs(True, True)
     b.handle("heartbeat", {"clock": 0})
-    b.handle("scan_config", {"max_power": 1000, "watchdog_ticks": watchdog, "dwell_limit_ticks": dwell})
+    b.handle(
+        "scan_config", {"max_power": 1000, "watchdog_ticks": watchdog, "dwell_limit_ticks": dwell, "dwell_move": move}
+    )
     return b
 
 
@@ -195,27 +186,34 @@ def _load(b, segs, layer=1):
     b.handle("layer_start", {"layer": layer, "clock": b.clock})
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="the dwell guard only counts ticks with an unchanged code, so marks that dither by one code (1.8 um) "
-    "keep full power on one spot for as long as the host likes",
-)
 def test_the_dwell_guard_catches_full_power_dithering_on_one_spot():
+    """Fixed: the guard counts lit ticks near an anchor point, not ticks with an unchanged code. The light is on for
+    exactly the dwell limit (50 ticks, the same as a plain hold of 50 is allowed), then off for good with a fault.
+    (This line read ``> 50`` while xfailed; no guard that lets a still hold of 50 pass and stops 51 can light a
+    one-code dither for more than 50 ticks, so it now pins the exact count.)"""
     b = _armed_board(dwell=50)
     c = CENTER_CODE
     segs = [(JUMP, c, c, 10, 0)] + [(MARK, c + (i % 2), c, 1, 1000) for i in range(1, 401)]
     _load(b, segs)
     _, _, laser = b.run(450)
-    assert (laser > 0).sum() > 50  # the light really was on
-    assert any(name == "fault" and p["code"] == FAULT_DWELL for _, name, p in b.outbox)
+    lit = (laser > 0).nonzero()[0]
+    assert len(lit) == 50 and (lit == range(lit[0], lit[0] + 50)).all()  # the light really was on, then never again
+    faults = [(clock, p["code"]) for clock, name, p in b.outbox if name == "fault"]
+    assert faults == [(int(lit[-1]) + 1, FAULT_DWELL)]  # tripped on the 51st lit tick
+    assert b.state == int(LayerState.ABORTED)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="scan_config takes any watchdog_ticks / dwell_limit_ticks up to 2**32-1 (11.9 h), so one host bug can "
-    "switch off both board-side guards; the firmware has no ceiling of its own",
-)
 def test_the_board_refuses_a_watchdog_too_long_to_protect_anything():
+    """Fixed: the board has its own limits (scanmcu / scan_core.h) and refuses scan_config outside them, either
+    value alone, and stays unconfigured (nothing can be armed)."""
     b = ScanController()
-    b.handle("scan_config", {"max_power": 1000, "watchdog_ticks": 2**32 - 1, "dwell_limit_ticks": 2**32 - 1})
+    b.handle(
+        "scan_config",
+        {"max_power": 1000, "watchdog_ticks": 2**32 - 1, "dwell_limit_ticks": 2**32 - 1, "dwell_move": 16},
+    )
     assert any(name == "fault" and p["code"] == REFUSE_CONFIG for _, name, p in b.outbox)
+    for wd, dl in ((2**32 - 1, 50), (25_000, 2**32 - 1)):
+        b = ScanController()
+        b.handle("scan_config", {"max_power": 1000, "watchdog_ticks": wd, "dwell_limit_ticks": dl, "dwell_move": 16})
+        assert [p["code"] for _, name, p in b.outbox if name == "fault"] == [REFUSE_CONFIG]
+        assert not b.configured and b.watchdog_ticks == 0 and b.dwell_limit == 0

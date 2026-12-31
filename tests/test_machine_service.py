@@ -302,7 +302,8 @@ def test_the_service_needs_nothing_from_a_transport_but_write_and_read(small):
     assert svc.state == "DONE" and sim.light_s > 0
     names = set()
     for _, payload in Deframer().feed(bytes(motion.sent)):
-        names |= {n for n, _ in MOTION.decode(payload)}
+        if payload[:1] != b"\x00":  # link control blocks (the SYNC of Link.restart) carry no messages
+            names |= {n for n, _ in MOTION.decode(payload)}
     assert {"queue_step", "endstop_home", "config_pwm", "config_analog_in", "heartbeat"} <= names
     assert scan.sent and SCAN_TICK_HZ == 100_000
 

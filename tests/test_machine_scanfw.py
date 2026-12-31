@@ -39,7 +39,7 @@ FW = pathlib.Path(__file__).resolve().parents[1] / "firmware" / "scan"
 SOURCES = ["scan_core.c", "scan_proto.c", "host_harness.c"]
 CFLAGS = ["-std=c99", "-Wall", "-Wextra", "-Werror", "-pedantic", "-O2"]
 
-CONFIG = ("scan_config", {"max_power": 1000, "watchdog_ticks": 400, "dwell_limit_ticks": 50})
+CONFIG = ("scan_config", {"max_power": 1000, "watchdog_ticks": 400, "dwell_limit_ticks": 50, "dwell_move": 16})
 HB_EVERY = 150
 
 
@@ -301,7 +301,7 @@ def _bad_seg(seg: Segment, at: int = 1):
 
 def sc_bounds_power_over_max():
     s = Script(100).inputs(0, True, True)
-    s.send(0, ("scan_config", {"max_power": 400, "watchdog_ticks": 400, "dwell_limit_ticks": 50}))
+    s.send(0, ("scan_config", {"max_power": 400, "watchdog_ticks": 400, "dwell_limit_ticks": 50, "dwell_move": 16}))
     return s.send(0, *layer_messages(1, SEGS))  # SEGS have 600 permille
 
 
@@ -380,7 +380,7 @@ def sc_estop():
 def sc_max_power_gate():
     s = Script(layer_ticks(SEGS) + START + 60).inputs(0, True, True)
     s.send(0, CONFIG, *layer_messages(1, SEGS))
-    s.send(1, ("scan_config", {"max_power": 400, "watchdog_ticks": 400, "dwell_limit_ticks": 50}))
+    s.send(1, ("scan_config", {"max_power": 400, "watchdog_ticks": 400, "dwell_limit_ticks": 50, "dwell_move": 16}))
     s.send(2, ("arm", {"layer": 1}), ("layer_start", {"layer": 1, "clock": START}))
     return s.heartbeats(0, s.total)
 
@@ -676,7 +676,7 @@ def random_script(seed: int):
     wd = int(rng.integers(300, 900))
     top = max(sg.power for sg in segs)
     ceiling = int(rng.integers(top, 1001)) if rng.random() < 0.9 else int(rng.integers(0, top))  # 1 in 10: refused
-    s.send(0, ("scan_config", {"max_power": ceiling, "watchdog_ticks": wd, "dwell_limit_ticks": 50}))
+    s.send(0, ("scan_config", {"max_power": ceiling, "watchdog_ticks": wd, "dwell_limit_ticks": 50, "dwell_move": 16}))
     layer_no = int(rng.integers(1, 2**32))
     s.send(0, *layer_messages(layer_no, segs))
     start = int(rng.integers(1, 50))
@@ -939,7 +939,9 @@ def test_whole_board_over_a_lossy_link(board_lib, seed):
     ]
     lay = types.SimpleNamespace(number=9, z=0.9, runs=runs)
     segs = plan_layer(lay, GalvoCalibration(), Delays(100, 150, 200, 100, 30), 100_000, 10.0, laser_on=True)
-    host.send("scan_config", max_power=1000, watchdog_ticks=50_000, dwell_limit_ticks=50)  # 0.5 s watchdog
+    host.send(
+        "scan_config", max_power=1000, watchdog_ticks=50_000, dwell_limit_ticks=50, dwell_move=16
+    )  # 0.5 s watchdog
     for name, p in layer_messages(9, segs):
         host.send(name, **p)
     ticks = np.zeros((0, 3), np.int64)

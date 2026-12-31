@@ -25,13 +25,28 @@ Light needs every layer to say yes, and software can only ever take a yes away.
    +-- latch hold contact -------------------------------------+-- latch coil --> K1, K2 coils, sense opto
 12 V laser PSU (AC via the e-stop contactor) -- K1 NO -- K2 NO -- laser driver + warning light
 Teensy PWM --[AND: sense line, bed-ready wire]-- laser driver TTL input
+Octopus bed-ready pin -- LEFT PARK 2nd contact -- RIGHT PARK 2nd contact -- LOWER DOOR -- bed-ready wire (pull-down)
 ```
+
+**Wiring change (Dec 31, for the stock-Klipper motor board).** The bed-ready wire used to be one motor-board pin, and
+the motor firmware promised to hold it low while anything moved. Stock Klipper firmware can't make that promise: it
+raises a pin at the clock it is told, whatever its steppers are doing. So the wire now runs from the Octopus pin
+through a second, separate contact on each recoater park switch and through the lower-door switch, in series, with a
+pull-down at the far end. A roller off its park switch, or an open lower door, cuts bed-ready in the wire itself, no
+matter what the Pi or the board does. This needs park switches with two contacts (or a second switch beside each),
+contacts rated for logic level (gold) or a 24 V loop through an opto, and the pull-down so a broken wire reads low.
+It is not in the BOM yet. The Pi keeps the rest of the old rule: it schedules bed-ready on only after the board has
+confirmed every stepper's queue drained (`stepper_get_position` equals every step sent, read after the last step's
+clock), never during a homing, and it stops the board if a step is sent while bed-ready is on. The Tenth-firmware
+motor board keeps its own rule as before; the simulator models both (`WorldConfig.motion_firmware`).
 
 - Any element opening drops the latch. Only a deliberate press of the reset button sets it again, and only with both
   relays seen released (their NC feedback contacts are in the reset path, so a welded relay can't be reset).
 - The reset acts on release, for a press between 0.05 s and 5 s, so a button taped down does nothing.
-- The motor board drives the permit contact. It can open the chain, never close it. On a Klipper-style shutdown its
-  outputs fall to their default, so permit and bed-ready both drop.
+- The motor board drives the permit contact. It can open the chain, never close it. On a Klipper shutdown its
+  outputs fall to their default, so permit and bed-ready both drop. On stock Klipper, permit and bed-ready have a
+  1 s `max_duration`: if the Pi stops refreshing them the board shuts itself down ("Missed scheduling of next digital
+  out event"), which the Pi reads as a lost host, not as an e-stop.
 - The latch node is the sense line. Both boards read it through their own inputs, and the AND gate takes it straight
   from the node, so a broken board input can't fool the gate.
 - The warning light is wired on the laser supply, so it is lit whenever the driver could have power. The scan board
@@ -45,7 +60,8 @@ Teensy PWM --[AND: sense line, bed-ready wire]-- laser driver TTL input
 4. Scan board: layer loaded, check number verified.
 5. Scan board: arm. Enable allowed, power still 0.
 6. Scan board: warning light lit for `warn_s`.
-7. Motor board: bed-ready wire on (moves done, both park switches, motor at park).
+7. Motor board: bed-ready wire on (moves done, both park switches, motor at park). On stock Klipper: the Pi raises
+   the pin only after the board confirms every queue drained, and the park switches and lower door are in the wire.
 8. Host: Supervisor SCAN check.
 9. Scan board: layer_start. Light only on MARK segments.
 
@@ -76,17 +92,17 @@ H = hardware, F = firmware, S = host software. Test names are in `tests/test_mac
 | Laser power with the chain open (wiring fault) | | | LASER_POWER_WITHOUT_CHAIN, SERVICE | `test_relay_not_closing_and_power_without_chain_latch` |
 | A board's sense input stuck | AND gate reads the latch node, not the board input | Scan board disarms if its input reads low | SENSE_LINE_MISMATCH, SERVICE | `test_sense_faults_change_one_board_reading_only`, `test_sense_mismatch_latches...` |
 | Scan firmware forces enable and full power | Relays (chain open), AND gate (sense and bed-ready) | | Can't stop a stuck pin; aborts drop permit | `test_no_software_output_gives_light_with_the_chain_open`, `test_every_single_fault_stops_the_light[scan_firmware_stuck_on...]` |
-| Scan firmware forced on while the roller moves (door shut) | **AND gate only** (bed-ready low while moving) | | | `test_weaker_wiring_is_caught_by_the_same_invariants` |
+| Scan firmware forced on while the roller moves (door shut) | **AND gate only** (bed-ready low while moving; on stock Klipper the park switches in the wire make it low) | | | `test_weaker_wiring_is_caught_by_the_same_invariants` |
 | Print service ignores its rule table | Chain | Scan board arm rule, bed-ready rule on the motor board | | `test_every_single_fault_stops_the_light[host_skips_supervisor...]`, random runs |
-| Pi or print service freezes | Permit drops when the motor board shuts down | Scan watchdog (0.25 s): laser off, layer aborted; motor board permit max-duration (0.5 s) | Link faults on restart | `test_every_single_fault_stops_the_light[host_frozen]` |
+| Pi or print service freezes | Permit drops when the motor board shuts down | Scan watchdog (0.25 s): laser off, layer aborted; motor board permit max-duration (0.5 s; 1 s on stock Klipper) | Link faults on restart | `test_every_single_fault_stops_the_light[host_frozen]`, `test_frozen_host_on_klipper_the_board_drops_permit_by_itself` |
 | Laser board USB lost | | Watchdog: laser off by itself | SCAN_LINK_LOST, RESUME | `...[scan_link_lost]` |
-| Motor board USB lost or shuts down | Permit drops, chain trips | Outputs to defaults (bed-ready off) | MOTION_LINK_LOST / MOTION_BOARD_SHUTDOWN, ABORT | `...[motion_link_lost]` |
+| Motor board USB lost or shuts down | Permit drops, chain trips | Outputs to defaults (bed-ready off). Stock Klipper: max_duration shutdown within about 1.5 s, read as a lost host | MOTION_LINK_LOST / MOTION_BOARD_SHUTDOWN, ABORT | `...[motion_link_lost]`, `test_lost_motion_link_on_klipper_the_board_shuts_itself_down_by_max_duration` |
 | Bed-ready wire drops mid-scan | AND gate | Scan board holds the layer | BED_READY_DROPPED, RESUME | `test_bed_ready_glitch_mid_scan_pauses_then_resumes`, `test_bed_ready_drop_latches_only_during_the_scan` |
 | Bed-ready wire shorted high | None (it is the wire) | Scan only starts on the host's layer_start | BED_READY_UNEXPECTED (on while not asked for, or while moving), SERVICE | `test_bed_ready_shorted_high_is_caught_when_the_scan_ends`, `test_bed_ready_on_while_moving_or_unasked...` |
-| Motor firmware asserts bed-ready while moving | AND gate passes it | Scan board needs layer_start | BED_READY_UNEXPECTED | random runs, `...[motion_firmware_bed_ready_on...]` |
+| Motor firmware asserts bed-ready while moving | Tenth firmware: AND gate passes it. Stock Klipper: the park switches in the bed-ready wire cut it while the roller is off park | Scan board needs layer_start; on Klipper the Pi refuses bed-ready until the drain is confirmed | BED_READY_UNEXPECTED | random runs, `...[motion_firmware_bed_ready_on...]`, `test_the_bed_ready_line_is_cut_by_either_park_switch...`, `test_the_port_refuses_bed_ready_before_the_board_confirms...` |
 | A roller park switch stuck pressed | | Bed-ready needs both switches AND the motor position | RECOATER_NOT_PARKED uses the same three-way rule | `test_each_broken_precondition...[RECOATER_NOT_PARKED-*]`, random runs |
-| Beds still moving | | Motor board drops bed-ready while moves are queued | BEDS_MOVING, HOLD | `test_each_broken_precondition...[BEDS_MOVING]` |
-| Lower door opened | (Not in the laser chain) | Motor board drops bed-ready and stops moves | LOWER_DOOR_OPEN, RESUME | `test_resume_only_faults_clear_without_a_reset`, `...[lower_door_open]` |
+| Beds still moving | | Tenth firmware: the motor board drops bed-ready while moves are queued. Stock Klipper: **the Pi only** (bed-ready waits for the confirmed drain; a step while bed-ready is on stops the board). No wire covers a moving bed: it is a part-quality hazard, the roller is the collision one | BEDS_MOVING, HOLD | `test_each_broken_precondition...[BEDS_MOVING]`, `test_bed_ready_went_on_only_after_the_board_confirmed...` |
+| Lower door opened | (Not in the laser chain.) Stock Klipper: in series in the bed-ready wire | Motor board drops bed-ready and stops moves | LOWER_DOOR_OPEN, RESUME | `test_resume_only_faults_clear_without_a_reset`, `...[lower_door_open]` |
 | Bin lever down while hot | Lever switch cuts that wall heater (system design, not modelled here) | Klipper disables that Z | BIN_UNLOCKED, RESUME | `test_each_broken_precondition...[BIN_UNLOCKED]` |
 | Temperature out of window | | | TEMP_OUT_OF_WINDOW, HOLD (the next layer waits) | `test_temperature_excursion_holds_the_next_layer` |
 | Broken thermistor or heater runaway | KSD301 cutoffs at 180/200 C (system design) | Range check on the motor board | TEMP_SENSOR_BAD / HEATER_FAULT, ABORT | `test_each_broken_precondition...[TEMP_SENSOR_BAD-*]` |
@@ -134,7 +150,10 @@ contactor, and a light bar driven by software. Not yet in the design or the BOM:
   input as off (add a pull-down).
 - A warning light wired on the laser supply, not on software (the WS2812 bar can stay for status).
 - The permit output with a max-duration watchdog. The `MOTION` dictionary's `config_digital_out(oid, value)` has no
-  max_duration; either add one (Klipper's has it) or drive permit through `config_pwm`, which does.
+  max_duration; on the stock-Klipper motor board permit and bed-ready use Klipper's `config_digital_out`
+  `max_duration` (1 s).
+- The bed-ready wire through a second contact on each park switch and through the lower-door switch, with a
+  pull-down (the wiring change above).
 - A beam stop or shutter (21 CFR 1040.10(f)(6)); Stanford's table marks it recommended for Class 4. Not modelled.
 
 Firmware barriers are specs until the Teensy and motor-board firmware are written and checked on an oscilloscope with

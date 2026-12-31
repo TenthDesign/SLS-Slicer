@@ -35,6 +35,16 @@
 
 #define SCAN_CENTER_CODE 32768u
 
+/* The board's own limits on scan_config. A value outside them is refused (SCAN_REFUSE_CONFIG) and the old values
+ * stay, so no host bug can switch a guard off by asking for 2^32-1. Not overridable on purpose. Must match
+ * galvo.WATCHDOG_MIN_TICKS .. galvo.DWELL_MOVE_MAX (tests/test_machine_scanfw.py compares them). */
+#define SCAN_WATCHDOG_MIN_TICKS 100u    /* 1 ms: no USB host can feed a shorter one */
+#define SCAN_WATCHDOG_MAX_TICKS 100000u /* 1 s */
+#define SCAN_DWELL_LIMIT_MIN_TICKS 1u
+#define SCAN_DWELL_LIMIT_MAX_TICKS 1000u /* 10 ms */
+#define SCAN_DWELL_MOVE_MIN 8u           /* codes: the floor of the "real movement" distance */
+#define SCAN_DWELL_MOVE_MAX 4096u        /* codes; keeps dx*dx + dy*dy below 2^25 in the guard */
+
 /* seg.kind */
 enum { SCAN_JUMP = 0, SCAN_MARK = 1, SCAN_DWELL = 2 };
 
@@ -89,6 +99,7 @@ typedef struct {
     uint8_t configured;
     uint16_t max_power;
     uint32_t watchdog_ticks, dwell_limit;
+    uint16_t dwell_move; /* codes */
     uint8_t latched, estop;
     uint8_t state;
     uint32_t layer, expect, crc_expect, crc, nsegs;
@@ -97,7 +108,10 @@ typedef struct {
     uint32_t start_clock;
     uint32_t cur, k;
     uint16_t sx, sy, x, y, laser;
-    uint32_t still, last_hb, skipped;
+    uint32_t still;               /* dwell count: lit ticks near the anchor; 0 = laser off (the rest is then unused) */
+    uint16_t ax, ay, px, py;      /* dwell anchor and the anchor before it */
+    uint8_t has_prev;
+    uint32_t last_hb, skipped;
     scan_emit_fn emit;
     void *emit_ctx;
     scan_seg_t segs[SCAN_MAX_SEGMENTS];
@@ -109,7 +123,8 @@ void scan_set_inputs(scan_t *s, int interlock_ok, int bed_ready);
 void scan_cmd_get_clock(scan_t *s);
 void scan_cmd_heartbeat(scan_t *s, uint32_t clock);
 void scan_cmd_emergency_stop(scan_t *s);
-void scan_cmd_config(scan_t *s, uint32_t max_power, uint32_t watchdog_ticks, uint32_t dwell_limit_ticks);
+void scan_cmd_config(scan_t *s, uint32_t max_power, uint32_t watchdog_ticks, uint32_t dwell_limit_ticks,
+                     uint32_t dwell_move);
 void scan_cmd_layer_begin(scan_t *s, uint32_t layer, uint32_t segments, uint32_t crc);
 void scan_cmd_seg(scan_t *s, uint32_t kind, uint32_t x, uint32_t y, uint32_t ticks, uint32_t power);
 void scan_cmd_layer_commit(scan_t *s, uint32_t layer);

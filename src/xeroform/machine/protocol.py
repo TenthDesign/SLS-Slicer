@@ -42,6 +42,20 @@ Layers, bottom up:
     always the SENDER's own sequence and acks are always separate empty blocks. Both ends of a link must run this
     class (or firmware that follows the same rules).
 
+    Restart (a second job on a board that stayed powered). Klipper's host lets a session start against a board whose
+    sequence has moved on by taking the board's sequence from its first reply. With both directions reliable here,
+    learning it from stray replies could drop a block or deliver a stale one, so the restart is an explicit
+    handshake instead. ``Link.restart()`` forgets everything and sends a SYNC control block, again on each timeout
+    (25 ms, doubling), and holds all data until the matching SYNC_ACK. A link that gets a SYNC resets its sequence
+    numbers both ways (next to receive 0, next to send 0, and drops what it still had to send: that was the old
+    session's), answers SYNC_ACK with the same nonce, and goes on. A repeat of the SYNC it just obeyed (nothing else
+    heard since: the pipe keeps order, so the initiator's first block after its SYNC_ACK always arrives after any
+    repeat) is only answered, never obeyed twice. Control blocks are ordinary blocks (CRC, sync byte) whose payload
+    starts with byte 0x00, which no message can (no dictionary may use id 0): ``00 op nonce`` (nonce 4 bytes, big
+    endian), op 1 SYNC, op 2 SYNC_ACK. Their seq byte is ignored. Data and acks that arrive during a restart are
+    dropped unread. The nonce is a counter kept by the link, so a late SYNC_ACK from an earlier restart is ignored.
+    The scan board firmware does the same (firmware/scan/scan_link.c); only the host starts a restart.
+
 Limits worth knowing:
 
 * The seq number is 4 bits, so the window must be 1..15 blocks. With an order-preserving pipe (a serial line or
@@ -49,8 +63,9 @@ Limits worth knowing:
 * CRC-16 catches every 1- and 2-bit error and every burst of 16 bits or less in a block; other damage slips past
   about once in 65536 damaged blocks. A block that passes the CRC but does not decode raises ``ProtocolError``
   (the caller should treat that as a fault, as Klipper's firmware does with an unknown command).
-* A board reset in the middle of a link needs both ends reset (``Link.reset``); the reconnect handshake is the
-  service's job and is not here.
+* ``Link.reset`` only forgets this end. To start a new session with a board that kept its link state, use
+  ``Link.restart`` (both ends then start at sequence 0). A board that lost power starts at 0 anyway; restart works
+  for both.
 
 Everything here has only run against simulated pipes in tests. Nothing has been run against real boards.
 """
@@ -68,6 +83,9 @@ from dataclasses import dataclass
 __all__ = [
     "BLOCK_MAX",
     "BLOCK_MIN",
+    "CONTROL",
+    "CONTROL_SYNC",
+    "CONTROL_SYNC_ACK",
     "MAX_PAYLOAD",
     "PARAM_TYPES",
     "SEQ_MASK",
@@ -94,6 +112,12 @@ TRAILER_SIZE = 3
 BLOCK_MIN = HEADER_SIZE + TRAILER_SIZE
 BLOCK_MAX = 64
 MAX_PAYLOAD = BLOCK_MAX - BLOCK_MIN  # 59 bytes of messages per block
+
+# Link control blocks (Link.restart): payload CONTROL, op, 4-byte nonce. 0x00 is VLQ id 0, which no message may use.
+CONTROL = 0x00
+CONTROL_SYNC = 0x01
+CONTROL_SYNC_ACK = 0x02
+CONTROL_SIZE = 6
 
 VLQ_MIN = -(2**31)
 VLQ_MAX = 2**32 - 1
@@ -498,6 +522,12 @@ class LinkStats:
     bad_acks: int = 0
     messages_sent: int = 0
     messages_received: int = 0
+    syncs_sent: int = 0  # SYNC blocks written by restart() and its retries
+    syncs_obeyed: int = 0  # SYNCs from the peer that reset this end
+    syncs_repeated: int = 0  # repeats of a SYNC already obeyed (answered only)
+    syncs_completed: int = 0  # restarts that got their SYNC_ACK
+    dropped_while_syncing: int = 0  # data or ack blocks that arrived during a restart
+    bad_control: int = 0  # control blocks that made no sense here (malformed, stale nonce)
 
 
 class Link:
@@ -516,7 +546,9 @@ class Link:
 
     With the window full, ``send`` keeps queueing (``queued`` grows) and nothing new is written until an ack frees a
     slot. ``idle`` is True when nothing is queued or unacknowledged. ``receive`` raising ProtocolError (a block that
-    passed its CRC but does not decode) leaves the link unusable until ``reset``. Not thread-safe: use one thread.
+    passed its CRC but does not decode) leaves the link unusable until ``reset`` or ``restart``. ``restart()``
+    starts a new session with a peer that may still hold an old one (see the module docstring); while it waits,
+    ``syncing`` is True, ``send`` still queues, and nothing but the SYNC is written. Not thread-safe: use one thread.
     """
 
     def __init__(
@@ -534,6 +566,8 @@ class Link:
             raise ProtocolError(f"window must be 1..{SEQ_MASK} blocks (4-bit sequence numbers), got {window}")
         if not 0 < retransmit_s <= max_retransmit_s:
             raise ProtocolError("need 0 < retransmit_s <= max_retransmit_s")
+        if 0 in dictionary.by_id:
+            raise ProtocolError("message id 0 is reserved for link control blocks")
         self.dictionary = dictionary
         self._write = write
         self.window = window
@@ -541,19 +575,49 @@ class Link:
         self.max_retransmit_s = float(max_retransmit_s)
         self._clock = clock
         self.stats = LinkStats()
+        self._nonce = 0  # the last restart's nonce; kept across resets so a late SYNC_ACK can't match a new one
         self.reset()
 
     def reset(self) -> None:
-        """Forget all link state (both ends must reset together). Queued messages are dropped."""
+        """Forget all link state at this end only (the peer is not told: see ``restart``). Queued messages are
+        dropped."""
         self._now = 0.0
         self._queue: deque[bytes] = deque()
+        self._reset_sequences()
+        self._deframer = Deframer()
+        self._syncing = False
+        self._obeyed_sync = False  # this end was reset by a peer's SYNC ...
+        self._heard = False  # ... and has heard a data or ack block since (so another SYNC is a new session)
+
+    def _reset_sequences(self) -> None:
         self._inflight: deque[_Sent] = deque()
         self._next_seq = 0  # next sequence to put on a new block
         self._rx_expected = 0  # next sequence we accept from the peer
         self._fast_rtx_base: int | None = None
         self._rto = self.retransmit_s
         self._deadline: float | None = None
-        self._deframer = Deframer()
+
+    def restart(self, now_s: float | None = None) -> None:
+        """Start a new session: forget everything here, then ask the peer to reset too (SYNC) and hold all data
+        until it answers. Messages sent after this call go out once the SYNC_ACK arrives, from sequence 0."""
+        last = self._now
+        self.reset()
+        self._now = last  # time only moves forward, so a retry doesn't fire at once
+        now = self._time(now_s)
+        self._nonce = (self._nonce + 1) & 0xFFFFFFFF
+        self._syncing = True
+        self._write_control(CONTROL_SYNC, self._nonce)
+        self.stats.syncs_sent += 1
+        self._deadline = now + self._rto
+
+    @property
+    def syncing(self) -> bool:
+        """True from ``restart()`` until the peer's SYNC_ACK."""
+        return self._syncing
+
+    def _write_control(self, op: int, nonce: int, lead_sync: bool = False) -> None:
+        block = frame(0, bytes((CONTROL, op)) + int(nonce).to_bytes(4, "big"))
+        self._write(bytes((SYNC,)) + block if lead_sync else block)
 
     # -- state ------------------------------------------------------------------------------------------------------
 
@@ -564,8 +628,8 @@ class Link:
 
     @property
     def in_flight(self) -> int:
-        """Blocks sent and not yet acknowledged."""
-        return len(self._inflight)
+        """Blocks sent and not yet acknowledged (a SYNC waiting for its SYNC_ACK counts as one)."""
+        return len(self._inflight) + (1 if self._syncing else 0)
 
     @property
     def window_full(self) -> bool:
@@ -573,7 +637,7 @@ class Link:
 
     @property
     def idle(self) -> bool:
-        return not self._queue and not self._inflight
+        return not self._queue and not self._inflight and not self._syncing
 
     @property
     def deframer(self) -> Deframer:
@@ -597,6 +661,8 @@ class Link:
         """Write as many new blocks as the window allows. Returns how many were written."""
         now = self._time(now_s)
         written = 0
+        if self._syncing:
+            return 0  # data waits for the SYNC_ACK
         while self._queue and len(self._inflight) < self.window:
             payload = bytearray()
             while self._queue and len(payload) + len(self._queue[0]) <= MAX_PAYLOAD:
@@ -621,6 +687,14 @@ class Link:
     def poll(self, now_s: float | None = None) -> None:
         """Resend on timeout, then flush. Call often."""
         now = self._time(now_s)
+        if self._syncing:
+            if self._deadline is not None and now >= self._deadline:
+                self._write_control(CONTROL_SYNC, self._nonce, lead_sync=True)
+                self.stats.syncs_sent += 1
+                self.stats.timeouts += 1
+                self._rto = min(self._rto * 2.0, self.max_retransmit_s)
+                self._deadline = now + self._rto
+            return
         if self._inflight and self._deadline is not None and now >= self._deadline:
             self.stats.timeouts += 1
             self._retransmit()
@@ -660,6 +734,17 @@ class Link:
         ack_due = False  # accepted a block and not acked it yet
         nak_sent = False
         for seq4, payload in self._deframer.feed(data):
+            if payload[:1] == bytes((CONTROL,)):
+                if ack_due:  # the ack for the session that may be ending goes first
+                    self._send_ack()
+                    ack_due = False
+                if self._on_control(payload, now):
+                    nak_sent = False
+                continue
+            if self._syncing:
+                self.stats.dropped_while_syncing += 1  # the old session's, or ahead of our SYNC_ACK
+                continue
+            self._heard = True
             if not payload:
                 self._on_ack(seq4, now)
                 continue
@@ -683,6 +768,36 @@ class Link:
         self.stats.messages_received += len(delivered)
         self.flush()
         return delivered
+
+    def _on_control(self, payload: bytes, now: float) -> bool:
+        """Handle one control block. Returns True if this end's sequences were reset."""
+        if len(payload) != CONTROL_SIZE or payload[1] not in (CONTROL_SYNC, CONTROL_SYNC_ACK):
+            self.stats.bad_control += 1
+            return False
+        op, nonce = payload[1], int.from_bytes(payload[2:6], "big")
+        if op == CONTROL_SYNC_ACK:
+            if self._syncing and nonce == self._nonce:
+                self._syncing = False
+                self._rto = self.retransmit_s
+                self._deadline = None
+                self.stats.syncs_completed += 1
+            else:
+                self.stats.bad_control += 1  # a late answer to an earlier restart, or one never asked for
+            return False
+        reset = not (self._obeyed_sync and not self._heard)
+        if reset:
+            if not self._syncing:
+                self._queue.clear()  # the old session's messages
+            self._reset_sequences()
+            if self._syncing:
+                self._deadline = now + self._rto
+            self._obeyed_sync = True
+            self.stats.syncs_obeyed += 1
+        else:
+            self.stats.syncs_repeated += 1
+        self._heard = False
+        self._write_control(CONTROL_SYNC_ACK, nonce)
+        return reset
 
     def _send_ack(self) -> None:
         self._write(frame(self._rx_expected, b""))

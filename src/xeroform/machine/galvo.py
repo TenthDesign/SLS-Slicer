@@ -48,6 +48,19 @@ it. Note: the shared spec text says "corner_delay DWELL"; this laser-on hold is 
 lead. Every laser-on hold counts against the board's dwell guard, so ``plan_layer`` can check them against
 ``dwell_limit_ticks``. Delays are whole ticks (10 us), rounded to the nearest tick. Negative delays are refused.
 
+The dwell guard (the board's rule, run exactly by ``dwell_peak``; the model is in ``scanmcu``): while the laser is on,
+the board keeps an anchor point and counts lit ticks. A lit tick at least ``dwell_move`` codes (straight-line distance)
+from the anchor becomes the new anchor and the count starts again at 1, unless it is also within ``dwell_move`` of the
+anchor before (a step back and forth is not progress: the count goes on). Any other lit tick adds 1. A count above
+``dwell_limit_ticks`` is a fault. So the laser may not stay within ``dwell_move`` codes of one point for more than
+``dwell_limit_ticks`` ticks, whatever the codes do in between, nor step back and forth between two places for more
+than that plus the ticks before its first step (a first step looks like progress until the spot comes back). The
+approach to a hold counts too (the spot was already there), so a hold after a slow mark gets less than the full limit.
+``ScanConfig.slowest_mark_mm_s`` gives the slowest straight mark that is sure to pass. What it can't see: a pattern
+that keeps reaching places at least ``dwell_move`` from the last two anchors inside a small area, such as a ring of
+three points or a sweep back and forth over twice ``dwell_move`` or more; that needs a heat map, not a position guard.
+Nothing here has been checked against real mirrors or powder.
+
 After the last run the plan jumps back to the park point (plate centre) and waits one jump delay, so the next layer's
 first jump starts where the planner assumed. After an abort the mirrors stop where they were; ``plan_park`` makes a
 slow, laser-off layer that brings them home from anywhere.
@@ -71,11 +84,18 @@ __all__ = [
     "DAC_MAX",
     "DEFAULT_UNITS_PER_MM",
     "DWELL",
+    "DWELL_LIMIT_MAX_TICKS",
+    "DWELL_LIMIT_MIN_TICKS",
+    "DWELL_MOVE_DEFAULT",
+    "DWELL_MOVE_MAX",
+    "DWELL_MOVE_MIN",
     "JUMP",
     "MARK",
     "MAX_STEP_PER_TICK",
     "SCAN_MAX_SEGMENTS",
     "SCAN_TICK_HZ",
+    "WATCHDOG_MAX_TICKS",
+    "WATCHDOG_MIN_TICKS",
     "CorrectionGrid",
     "Delays",
     "GalvoCalibration",
@@ -83,6 +103,7 @@ __all__ = [
     "ScanError",
     "Segment",
     "TwoMirrorGeometry",
+    "dwell_peak",
     "expand_segments",
     "layer_crc",
     "layer_messages",
@@ -105,6 +126,17 @@ MAX_STEP_PER_TICK = 64
 # Segments one layer may hold on the board. Must match SCAN_MAX_SEGMENTS in firmware/scan/scan_core.h (12 bytes each
 # there: 32768 x 12 = 384 KiB, which fits the Teensy 4.1's 512 KiB RAM2). Bigger layers need the PSRAM build.
 SCAN_MAX_SEGMENTS = 32768
+# The board's own limits on scan_config (firmware/scan/scan_core.h has the same numbers; the tests compare them).
+# ScanConfig refuses to send anything outside them and the board refuses it too (fault REFUSE_CONFIG), so no host bug
+# can switch the watchdog or the dwell guard off by asking for a huge value.
+WATCHDOG_MIN_TICKS = 100  # 1 ms: no USB host can feed a shorter one, so a refusal is clearer than a trip mid-layer
+WATCHDOG_MAX_TICKS = SCAN_TICK_HZ  # 1 s: the longest the laser may go on scanning after the host goes quiet
+DWELL_LIMIT_MIN_TICKS = 1
+DWELL_LIMIT_MAX_TICKS = 1000  # 10 ms: at 10 W that is 0.1 J into one spot, a scorch mark rather than a fire
+DWELL_MOVE_MIN = 8  # codes (about 15 um): the floor, so the guard can never shrink back to "the code didn't change"
+DWELL_MOVE_MAX = 4096  # codes (about 7.5 mm); also keeps the board's squared distances inside 32 bits
+DWELL_MOVE_DEFAULT = 16  # codes (about 29 um, a fraction of the spot)
+_GUARD_MARGIN = 2.0  # codes: rounding to whole codes moves two ticks' distance by up to sqrt(2)
 SEGMENT_FORMAT = "<BHHIH"  # what layer_crc packs per segment: kind u8, x u16, y u16, ticks u32, power u16 (11 bytes)
 
 
@@ -339,24 +371,72 @@ class ScanConfig:
 
     ``max_power`` is the board's own ceiling in permille (it refuses segments above it and never outputs more).
     ``watchdog_ticks``: no heartbeat for this long while armed or scanning -> laser off, layer aborted, fault.
-    0.25 s default: the host must send a heartbeat well inside that (every 50 ms is a sane rate).
-    ``dwell_limit_ticks``: the laser may stay on with the mirror code unchanged for at most this many ticks
-    (default 50 = 500 us). It must be longer than every planned laser-on hold (laser_off_delay, corner holds) and
-    longer than 1 / (mark speed in codes per tick), or slow marks trip it.
+    0.25 s default: the host must send a heartbeat well inside that (every 50 ms is a sane rate). The board takes
+    ``WATCHDOG_MIN_TICKS`` .. ``WATCHDOG_MAX_TICKS`` (1 ms .. 1 s) only.
+    ``dwell_limit_ticks`` and ``dwell_move``: the laser may stay within ``dwell_move`` codes of one point (or step
+    back and forth between two such points) for at most ``dwell_limit_ticks`` lit ticks (default 50 ticks = 500 us
+    within 16 codes, about 29 um). The board takes ``DWELL_LIMIT_MIN_TICKS`` .. ``DWELL_LIMIT_MAX_TICKS`` and
+    ``DWELL_MOVE_MIN`` .. ``DWELL_MOVE_MAX`` only. Every planned laser-on hold (laser_off_delay, corner holds) plus the
+    approach to it must fit, and marks must be fast enough: see ``slowest_mark_mm_s``.
     """
 
     max_power: int = 1000
     watchdog_ticks: int = SCAN_TICK_HZ // 4
     dwell_limit_ticks: int = 50
+    dwell_move: int = DWELL_MOVE_DEFAULT
+
+    def check(self) -> None:
+        """Raise ScanError if the board would refuse these values."""
+        if not 0 <= self.max_power <= 1000:
+            raise ScanError("scan_config needs max_power 0..1000 permille.")
+        if not WATCHDOG_MIN_TICKS <= self.watchdog_ticks <= WATCHDOG_MAX_TICKS:
+            raise ScanError(
+                f"The laser board's watchdog must be {WATCHDOG_MIN_TICKS}..{WATCHDOG_MAX_TICKS} ticks "
+                f"({WATCHDOG_MIN_TICKS / SCAN_TICK_HZ * 1000:g} ms to {WATCHDOG_MAX_TICKS / SCAN_TICK_HZ:g} s)."
+            )
+        if not DWELL_LIMIT_MIN_TICKS <= self.dwell_limit_ticks <= DWELL_LIMIT_MAX_TICKS:
+            raise ScanError(f"The dwell limit must be {DWELL_LIMIT_MIN_TICKS}..{DWELL_LIMIT_MAX_TICKS} ticks.")
+        if not DWELL_MOVE_MIN <= self.dwell_move <= DWELL_MOVE_MAX:
+            raise ScanError(f"dwell_move must be {DWELL_MOVE_MIN}..{DWELL_MOVE_MAX} mirror codes.")
 
     def message(self) -> tuple[str, dict]:
-        if not 0 <= self.max_power <= 1000 or self.watchdog_ticks < 1 or self.dwell_limit_ticks < 1:
-            raise ScanError("scan_config needs max_power 0..1000 and watchdog and dwell limits of at least 1 tick.")
+        self.check()
         return "scan_config", {
             "max_power": int(self.max_power),
             "watchdog_ticks": int(self.watchdog_ticks),
             "dwell_limit_ticks": int(self.dwell_limit_ticks),
+            "dwell_move": int(self.dwell_move),
         }
+
+    def slowest_mark_mm_s(
+        self,
+        cal: GalvoCalibration | None = None,
+        *,
+        end_hold_ticks: int = 0,
+        corner_hold_ticks: int | None = None,
+        tick_hz: int = SCAN_TICK_HZ,
+    ) -> float:
+        """The slowest mark speed (mm/s) the dwell guard is sure to let through.
+
+        For a run that is straight in mirror codes (no correction grid), at one speed, with the laser on for
+        ``end_hold_ticks`` at its end (laser_off_delay) and, if ``corner_hold_ticks`` is given, bends of up to 90
+        degrees with that hold, at least ``dwell_move`` codes apart. From the anchor the spot needs
+        ``J = ceil((dwell_move + 2) / v)`` ticks to get clear (2 codes of rounding), so an end hold needs
+        ``J + hold <= limit`` and a bend ``2 J + hold <= limit``. Sharper bends, grids and short pieces are checked
+        exactly by ``plan_layer`` instead. Raises ScanError if no speed is fast enough (a hold longer than the limit).
+        """
+        self.check()
+        budgets = [(self.dwell_limit_ticks - int(end_hold_ticks), 1)]
+        if corner_hold_ticks is not None:
+            budgets.append((self.dwell_limit_ticks - int(corner_hold_ticks), 2))
+        need = 0.0  # codes per tick
+        for budget, intervals in budgets:
+            per = budget // intervals  # J may be at most this many ticks
+            if per < 1:
+                raise ScanError("A laser-on hold is as long as the dwell limit: no mark speed can pass.")
+            need = max(need, (self.dwell_move + _GUARD_MARGIN) / per)
+        upm = min((cal or GalvoCalibration()).units_per_mm)
+        return need * tick_hz / upm
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -438,6 +518,7 @@ def plan_layer(
     park: bool = True,
     start_mm: tuple[float, float] = (0.0, 0.0),
     dwell_limit_ticks: int | None = None,
+    dwell_move: int = DWELL_MOVE_DEFAULT,
     max_step: int = MAX_STEP_PER_TICK,
     tol_units: float = 0.5,
 ) -> list[Segment]:
@@ -446,7 +527,9 @@ def plan_layer(
     ``laser_on`` defaults to False: every power is then 0 and only the mirrors move. Pass the job manifest's
     ``laser_on`` to fire. ``start_mm`` is where the mirrors are assumed to start (the park point after a normal layer).
     Long marks are split so the code-space path follows the corrected one within ``tol_units`` codes. With
-    ``dwell_limit_ticks`` the plan is refused if any laser-on hold would trip the board's dwell guard.
+    ``dwell_limit_ticks`` the plan is refused if the board's dwell guard (with ``dwell_move``, the same values the
+    host sends in ``scan_config``) would trip anywhere in it: ``dwell_peak`` runs the board's exact rule, so a plan
+    that passes here never trips the board, armed or not, however it is paused and resumed.
     Raises ScanError for points outside the field, powers over ``max_power_W``, bad speeds, or an empty layer.
     """
     if tick_hz <= 0:
@@ -528,11 +611,13 @@ def plan_layer(
             em.hold(False, jump_t, 0)
     segs = em.segs
     if dwell_limit_ticks is not None:
-        worst = longest_still_on(segs, start_units)
+        worst = dwell_peak(segs, start_units, dwell_move, cap=dwell_limit_ticks)
         if worst > dwell_limit_ticks:
+            um = dwell_move * 1000 / min(cal.units_per_mm)
             raise ScanError(
-                f"The laser would sit still for {worst} ticks, over the board's dwell limit of {dwell_limit_ticks}. "
-                "Shorten laser_off_delay or corner_delay, or raise the limit."
+                f"The laser would stay within {dwell_move} mirror codes ({um:.0f} um) of one spot for more than the "
+                f"board's dwell limit of {dwell_limit_ticks} ticks. Mark faster, shorten laser_off_delay or "
+                "corner_delay, or raise the limit."
             )
     return segs
 
@@ -611,7 +696,10 @@ def expand_segments(segments: Sequence[Segment], start: tuple[int, int] = (CENTE
 
 
 def longest_still_on(segments: Sequence[Segment], start: tuple[int, int] = (CENTER_CODE, CENTER_CODE)) -> int:
-    """Longest run of ticks with the laser on and neither mirror code changing (what the dwell guard counts)."""
+    """Longest run of ticks with the laser on and neither mirror code changing.
+
+    This was the board's old dwell rule; the board now counts time near a point (``dwell_peak``), which is never
+    less than this. Kept as a plain measure of holds."""
     x, y, laser = expand_segments(segments, start)
     if not x.size:
         return 0
@@ -621,3 +709,98 @@ def longest_still_on(segments: Sequence[Segment], start: tuple[int, int] = (CENT
     # lengths of True runs
     edges = np.flatnonzero(np.diff(np.r_[0, still.astype(np.int8), 0]))
     return int((edges[1::2] - edges[0::2]).max())
+
+
+def _lit_stretches(segments: Sequence[Segment], start: tuple[int, int]):
+    """``(first, stop, start_xy)`` for each run of consecutive lit segments (MARK with power), in order."""
+    pos = (int(start[0]), int(start[1]))
+    i, n = 0, len(segments)
+    while i < n:
+        if segments[i].kind == MARK and segments[i].power > 0:
+            j = i
+            while j < n and segments[j].kind == MARK and segments[j].power > 0:
+                j += 1
+            yield i, j, pos
+            i = j
+        else:
+            i += 1
+        pos = (segments[i - 1].x, segments[i - 1].y)
+
+
+def _exits(x: np.ndarray, y: np.ndarray, end: np.ndarray, m2: int, look: int) -> np.ndarray:
+    """For every lit tick ``a``: the first tick after it, in its own stretch (``end[a]`` = one past the stretch), at
+    least ``sqrt(m2)`` codes away; ``end[a]`` if the stretch ends first; ``a + look + 1`` if it is still close after
+    ``look`` ticks. Vectorised over all ticks, with the set still looking shrinking as ticks find their exit."""
+    n = len(x)
+    out = np.empty(n, np.int64)
+    act = np.arange(n, dtype=np.int64)
+    for j in range(1, look + 1):
+        e = act + j
+        over = e >= end[act]
+        if over.any():
+            out[act[over]] = end[act[over]]
+            keep = ~over
+            act, e = act[keep], e[keep]
+        if not act.size:
+            return out
+        dx, dy = x[e] - x[act], y[e] - y[act]
+        hit = dx * dx + dy * dy >= m2
+        out[act[hit]] = e[hit]
+        act = act[~hit]
+        if not act.size:
+            return out
+    out[act] = act + look + 1
+    return out
+
+
+def dwell_peak(
+    segments: Sequence[Segment],
+    start: tuple[int, int] = (CENTER_CODE, CENTER_CODE),
+    dwell_move: int = DWELL_MOVE_DEFAULT,
+    *,
+    cap: int = DWELL_LIMIT_MAX_TICKS,
+) -> int:
+    """The highest value the board's dwell counter reaches running ``segments`` armed from ``start``, exactly as
+    ``scanmcu.ScanController`` (and scan_core.c) count it; ``cap + 1`` as soon as it passes ``cap``.
+
+    A plan trips a board configured with ``dwell_limit_ticks = L`` and the same ``dwell_move`` exactly when this is
+    above ``L`` (the tests check that both ways on random plans). Work: one vectorised pass over the lit ticks plus a
+    Python step per anchor (about one per ``dwell_move`` codes of marking).
+    """
+    m = int(dwell_move)
+    if m < 1:
+        raise ScanError("dwell_move must be at least 1 code.")
+    m2, look, peak = m * m, int(cap) + 1, 0
+    stretches = list(_lit_stretches(segments, start))
+    if not stretches:
+        return 0
+    xs, ys, ends, firsts = [], [], [], []
+    base = 0
+    for i, j, pos in stretches:
+        x, y, _ = expand_segments(segments[i:j], pos)
+        xs.append(x)
+        ys.append(y)
+        firsts.append(base)
+        base += len(x)
+        ends.append(np.full(len(x), base, np.int64))
+    x, y, end = np.concatenate(xs), np.concatenate(ys), np.concatenate(ends)
+    g = _exits(x, y, end, m2, look).tolist()
+    xl, yl, endl = x.tolist(), y.tolist(), end.tolist()
+    for a in firsts:
+        stop = endl[a]
+        c, prev = 1, -1  # count on the anchor tick, previous anchor
+        while True:
+            e = g[a]
+            top = c + min(e, stop) - 1 - a  # the count on the last tick before the exit
+            if top > peak:
+                peak = top
+                if peak >= look:
+                    return look
+            if e >= stop:
+                break
+            if prev >= 0 and (xl[e] - xl[prev]) ** 2 + (yl[e] - yl[prev]) ** 2 < m2:
+                c += e - a  # back near the anchor before: not progress, the count goes on
+            else:
+                c = 1
+            prev, a = a, e
+    return peak
