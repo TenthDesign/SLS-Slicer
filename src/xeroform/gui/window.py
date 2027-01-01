@@ -150,6 +150,8 @@ class MainWindow(WindowLayoutMixin, ProjectsMixin, PlaybackMixin, QMainWindow):
         self.orientation.picking_changed.connect(self._picking_changed)
         self.part_settings.settings_changed.connect(lambda _: self.parts.selected_settings_changed())
         self.settings.changed.connect(self._settings_changed)
+        self.settings.advanced_toggled.connect(self.part_settings.set_advanced)
+        self.settings.advanced_toggled.connect(lambda on: self.store.setValue("advanced", on))
         self.model_view.selected.connect(self.parts.select_row)
         self.model_view.moved.connect(self._part_moved)
         self.model_view.move_done.connect(self._move_done)
@@ -307,7 +309,6 @@ class MainWindow(WindowLayoutMixin, ProjectsMixin, PlaybackMixin, QMainWindow):
     def _selection_changed(self, info) -> None:
         self.orientation.set_part(info)
         self.part_settings.set_part(info)
-        self.part_settings.setVisible(info is not None)
         self.model_view.set_selected(self.parts.selected_row())
 
     def _set_view_option(self, name: str, on: bool) -> None:

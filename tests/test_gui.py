@@ -937,3 +937,15 @@ def test_drawing_keeps_a_thin_frame_hollow():
     assert len(light.faces) <= 2100
     assert np.allclose(light.extents, ring.extents, atol=0.3)
     assert np.linalg.norm(light.vertices[:, :2], axis=1).min() > 28  # the hole stays open
+
+
+def test_advanced_settings_wait_until_asked_for(window, models):
+    wait(window.add_models([models[0]]))
+    settings = window.settings
+    assert settings.advanced.isHidden() and window.part_settings.isHidden()
+    assert "Standard settings" in settings.summary.text()
+    settings.spins["layer_thickness"].setValue(0.2)  # every control still works
+    assert "1 setting changed by you" in settings.summary.text() and "0.2 mm layers" in settings.summary.text()
+    settings.advanced_button.setChecked(True)
+    assert not settings.advanced.isHidden() and not window.part_settings.isHidden()
+    assert MainWindow().settings.advanced_button.isChecked()  # remembered

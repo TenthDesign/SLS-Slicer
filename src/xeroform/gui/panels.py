@@ -544,6 +544,7 @@ class SettingsPanel(QWidget):
     """Every SliceConfig setting, with tooltips. Emits `changed` on any edit."""
 
     changed = Signal()
+    advanced_toggled = Signal(bool)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -553,6 +554,22 @@ class SettingsPanel(QWidget):
         col = QVBoxLayout(self)
         col.setContentsMargins(0, 0, 0, 0)
         col.setSpacing(4)
+        # what most people need: nothing to set, and a line saying what will happen
+        self.summary = QLabel()
+        self.summary.setWordWrap(True)
+        col.addWidget(self.summary)
+        self.advanced_button = QCheckBox("Show advanced settings")
+        self.advanced_button.setToolTip("Layers, laser, placement and calibration, for tuning a printer or a powder")
+        col.addWidget(self.advanced_button)
+        self.advanced = QWidget()
+        inner = QVBoxLayout(self.advanced)
+        inner.setContentsMargins(0, 6, 0, 0)
+        inner.setSpacing(4)
+        col.addWidget(self.advanced)
+        self.advanced.hide()
+        self.advanced_button.toggled.connect(self.advanced.setVisible)
+        self.advanced_button.toggled.connect(self.advanced_toggled)
+        self.changed.connect(self._summarise)
         for title, specs in NUMBER_FIELDS.items():
             group = Card(title, flat=True)
             self.cards.append(group)
@@ -609,14 +626,26 @@ class SettingsPanel(QWidget):
                     vol.addWidget(spin)
                 group.body.addWidget(self.use_volume)
                 group.body.addLayout(vol)
-            col.addWidget(group)
+            inner.addWidget(group)
         reset = tool_button("clear", "Reset to defaults", "Put every setting back to its default")
         reset.setIcon(theme.icon("auto"))
         reset.setProperty("iconName", "auto")
         self.reset_button = reset
         reset.clicked.connect(lambda: self.set_config(gui_defaults()))
-        col.addWidget(reset, 0, Qt.AlignLeft)
+        inner.addWidget(reset, 0, Qt.AlignLeft)
         self.set_config(gui_defaults())
+
+    def _summarise(self) -> None:
+        now, standard = self.state(), gui_defaults()
+        changed = sum(abs(s.value() - getattr(standard, k)) > 1e-9 for k, s in self.spins.items())
+        volume = " × ".join(f"{v:g}" for v in now["volume"]) + " mm" if now["use_volume"] else "no size limit"
+        lines = [
+            f"{now['layer_thickness']:g} mm layers",
+            f"Chamber {volume}",
+            f"Parts {now['part_spacing']:g} mm apart, arranged for you",
+        ]
+        head = "Standard settings" if not changed else f"{changed} setting{'s' if changed > 1 else ''} changed by you"
+        self.summary.setText(head + "\n\n" + "\n".join(lines))
 
     def restyle(self) -> None:
         for card in self.cards:

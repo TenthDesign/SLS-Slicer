@@ -7,6 +7,8 @@
 - Parts are drawn with their sharp edges and keep their real shape (thin frames no longer turn into blocks).
 - Move parts in X, Y and Z with drag arrows or the keyboard; right-click a part to duplicate, remove or drop it.
 - Parts with no place in the chamber wait beside the plate instead of disappearing.
+- Build settings show a short summary; every control is behind "Show advanced settings".
+- Arranging large models is several times faster.
 
 ## 0.1.0 (2026-12-31)
 

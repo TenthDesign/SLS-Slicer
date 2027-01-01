@@ -219,6 +219,8 @@ class ProjectsMixin:
             self.store.setValue("look", theme.LOOK)
         theme.apply(QApplication.instance(), self.store.value("theme", theme.DEFAULT_MODE))
         self._restyle()
+        self.settings.advanced_button.setChecked(self.store.value("advanced", False, type=bool))
+        self.settings._summarise()
         try:
             saved = self.store.value("last_settings")
             if saved:
