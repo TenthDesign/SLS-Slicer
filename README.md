@@ -42,12 +42,23 @@ load models -> pack the build -> slice into layers -> outlines + laser fill -> p
 | Windows 10 or 11 (64-bit) | `XeroForm-Windows.zip` |
 | Linux (x86-64) | `XeroForm-Linux.tar.gz` |
 
-The app isn't code-signed yet, so on a Mac:
+The Mac app needs macOS 15 (Sequoia) or newer.
 
-1. Open the `.dmg` and drag **Tenth Slicer** onto **Applications**.
-2. Open it. When macOS says it "could not verify" the app, click **Done**.
-3. Open **System Settings ▸ Privacy & Security**, click **Open Anyway** next to "Tenth Slicer was blocked", and
-   confirm. macOS won't ask again.
+**Easiest on a Mac:** paste this into Terminal. It downloads the right app for your Mac, checks it, puts it in
+Applications and opens it. There's no security prompt, because a download made by Terminal isn't marked as coming
+from the internet. Run it again any time to update.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/TenthDesign/SLS-Slicer/main/install/install-mac.sh | sh
+```
+
+**Or use the `.dmg`.** The app isn't signed by Apple yet, so macOS asks you to allow it once:
+
+1. Open the `.dmg` and drag **Tenth Slicer** onto **Applications**. Wait for the copy to finish.
+2. Open it from Applications. When macOS says it "could not verify" the app, click **Done**. Don't click
+   **Move to Trash**: that deletes the app.
+3. Open **System Settings ▸ Privacy & Security**, scroll down, click **Open Anyway** next to "Tenth Slicer was
+   blocked", and confirm with your password. Since macOS 15, Control-click ▸ Open no longer skips this.
 
 If there's no **Open Anyway** button, run this in Terminal, then open the app:
 
@@ -55,16 +66,16 @@ If there's no **Open Anyway** button, run this in Terminal, then open the app:
 xattr -dr com.apple.quarantine "/Applications/Tenth Slicer.app"
 ```
 
-On Windows, run **XeroForm.exe** from the unzipped folder and choose **More info ▸ Run anyway** if Windows warns you.
+**Windows:** run **XeroForm.exe** from the unzipped folder and choose **More info ▸ Run anyway** if Windows warns you.
+Or install and update from PowerShell:
 
-Or install and update with one line, which also checks the download and skips the security prompt:
+```powershell
+irm https://raw.githubusercontent.com/TenthDesign/SLS-Slicer/main/install/install-windows.ps1 | iex
+```
+
+**Linux (x86-64):**
 
 ```bash
-# Mac (Terminal)
-curl -fsSL https://raw.githubusercontent.com/TenthDesign/SLS-Slicer/main/install/install-mac.sh | sh
-# Windows (PowerShell)
-irm https://raw.githubusercontent.com/TenthDesign/SLS-Slicer/main/install/install-windows.ps1 | iex
-# Linux (x86-64)
 curl -fsSL https://raw.githubusercontent.com/TenthDesign/SLS-Slicer/main/install/install-linux.sh | sh
 ```
 

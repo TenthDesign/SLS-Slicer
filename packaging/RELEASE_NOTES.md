@@ -13,10 +13,11 @@ laser off unless you switch it on for that export. The heat estimate is rough an
 | Intel | `Tenth-Slicer-macOS-Intel.dmg` |
 
 To check which Mac you have, open the Apple menu ▸ **About This Mac**: a "Chip" line means Apple Silicon, a
-"Processor" line means Intel.
+"Processor" line means Intel. The app needs macOS 15 (Sequoia) or newer.
 
-1. Open the `.dmg` and drag **Tenth Slicer** onto **Applications**.
-2. The app isn't signed yet, so the first time macOS says it "could not verify" it. Click **Done**.
+1. Open the `.dmg` and drag **Tenth Slicer** onto **Applications**. Wait for the copy to finish.
+2. The app isn't signed yet, so the first time macOS says it "could not verify" it. Click **Done**, not
+   **Move to Trash**, which deletes the app.
 3. Open **System Settings ▸ Privacy & Security**, scroll down to "Tenth Slicer was blocked", click **Open Anyway** and
    confirm. macOS won't ask again.
 

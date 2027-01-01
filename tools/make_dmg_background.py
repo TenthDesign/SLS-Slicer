@@ -91,9 +91,7 @@ def draw(scale: int) -> QImage:
     p.drawText(QRectF(0, 300, W, 20), Qt.AlignHCenter, "Drag Tenth Slicer onto Applications")
     p.setFont(small)
     p.setPen(MUTED)
-    p.drawText(
-        QRectF(0, 322, W, 18), Qt.AlignHCenter, "Not signed yet: the first time, open it from Privacy & Security"
-    )
+    p.drawText(QRectF(0, 322, W, 18), Qt.AlignHCenter, "First time: System Settings ▸ Privacy & Security ▸ Open Anyway")
     p.end()
     return img
 
