@@ -29,7 +29,7 @@ from ..layers import Layer
 from ..simulation import LayerThermalMap, ThermalParams, simulate_layer
 from . import theme
 
-PLATE_LOW, PLATE_HIGH = "#8fa9ea", "#e39bc6"  # the layer stack, from the plate up
+PLATE_LOW, PLATE_HIGH = "#a8c9ee", "#0066cc"  # the layer stack, from the plate up
 MARGIN = 28  # px around the fitted view
 GRID_STEPS = (0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500, 1000)
 MIN_GRID_PX = 36  # grid lines at least this far apart on screen

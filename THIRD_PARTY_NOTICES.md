@@ -11,6 +11,7 @@ replaced with other compatible versions.
 | [PythonSLM (PySLM)](https://github.com/drlukeparry/pyslm) | slicing and hatching | LGPL-2.1 |
 | [trimesh](https://github.com/mikedh/trimesh) | loading and repairing meshes | MIT |
 | [Manifold](https://github.com/elalish/manifold) | finding which solids in a model touch | Apache-2.0 |
+| [fast-simplification](https://github.com/pyvista/fast-simplification) | lighter meshes for drawing | MIT |
 | [NumPy](https://numpy.org) | numerics | BSD-3-Clause |
 | [SciPy](https://scipy.org) | geometry search (scan order) | BSD-3-Clause |
 | [Shapely](https://github.com/shapely/shapely) | 2D geometry | BSD-3-Clause |

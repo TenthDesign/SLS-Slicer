@@ -17,6 +17,7 @@ hidden = (
     [m for m in collect_submodules("pyslm") if "visualise" not in m]  # plotting needs matplotlib
     + collect_submodules("trimesh.exchange")  # file formats are imported lazily
     + collect_submodules("pyclipr")
+    + collect_submodules("fast_simplification")
 )
 datas = (
     [(os.path.join(ROOT, "src", "xeroform", "gui", "assets", "*.svg"), os.path.join("xeroform", "gui", "assets")),

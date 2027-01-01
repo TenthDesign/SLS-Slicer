@@ -2,6 +2,7 @@
 
 import os
 
+import numpy as np
 import pytest
 import trimesh
 
@@ -737,8 +738,8 @@ def test_parts_that_dont_fit_are_named_and_the_rest_shown(window, tmp_path):
     trimesh.creation.box(extents=[60, 60, 60]).export(str(big))
     wait(window.add_models([str(big)], [12]))  # 4 fit on the 150 mm plate (2 x 2), with room for 4 above
     settle(window)
-    shown = len(window.model_view.items)
-    assert 0 < shown < 12
+    shown = sum(not item.parked for item in window.model_view.items)
+    assert 0 < shown < 12 and len(window.model_view.items) == 12  # the rest wait beside the plate
     assert f"{12 - shown} don't fit" in window.layer_info.text()
     assert "Left over: big.stl" in window.report.toPlainText()
 
@@ -829,7 +830,7 @@ def test_an_oversized_body_is_left_out_once(window, tmp_path, monkeypatch):
     QTimer.singleShot(2500, loop.quit)
     loop.exec()
     assert len(calls) == 1 and not window.busy()  # it used to try again for ever
-    assert len(window.model_view.items) == 2 and "too big" in window.plate_error
+    assert sum(not item.parked for item in window.model_view.items) == 2 and "too big" in window.plate_error
     window.parts.select_row(0)
     window.parts.remove_selected()
     settle(window)
@@ -890,3 +891,49 @@ def test_settings_the_window_has_no_field_for_survive(window):
 def test_user_visible_names_say_tenth_slicer(window):
     assert window.windowTitle().endswith("Tenth Slicer")
     assert window.act_about.text().replace("&", "") == "About Tenth Slicer"
+
+
+def test_parts_move_in_all_three_directions(window, models):
+    wait(window.add_models([models[0]]))
+    settle(window)
+    view = window.model_view
+    view.resize(700, 500)
+    item = view.current_item()
+    x, y, z, _ = item.spot
+    assert [axis for axis, _, _ in view.arrows()] == [0, 1, 2]
+    _, start, end = view.arrows()[2]
+    view._move_along(item, 2, *(end - start))  # drag the Z arrow its own length
+    assert item.spot[:2] == (x, y) and item.spot[2] > z
+    view._move_by(item, np.array([0.0, 0.0, -1000.0]))
+    assert item.spot[2] == 0  # never through the floor
+
+
+def test_part_menu_duplicates_and_removes(window, models):
+    wait(window.add_models([models[0]]))
+    settle(window)
+    menu = window.part_menu(0, 0)
+    actions = {a.text(): a for a in menu.actions() if a.text()}
+    assert "Duplicate" in actions and "Drop to the floor" in actions
+    actions["Duplicate"].trigger()
+    assert window.parts.rows()[0][1] == 2
+    window._remove_copy(0, 1)
+    assert window.parts.rows()[0][1] == 1
+
+
+def test_parts_that_do_not_fit_wait_beside_the_plate(window, tmp_path):
+    big = tmp_path / "big.stl"
+    trimesh.creation.box(extents=[300, 20, 20]).export(str(big))
+    wait(window.add_models([str(big)]))
+    settle(window)
+    (item,) = window.model_view.items
+    assert item.parked and not window.model_view.arrows()
+
+
+def test_drawing_keeps_a_thin_frame_hollow():
+    from xeroform.gui.scene import simplified
+
+    ring = trimesh.creation.torus(major_radius=30, minor_radius=1, major_sections=200, minor_sections=40)
+    light = simplified(ring, 2000)
+    assert len(light.faces) <= 2100
+    assert np.allclose(light.extents, ring.extents, atol=0.3)
+    assert np.linalg.norm(light.vertices[:, :2], axis=1).min() > 28  # the hole stays open

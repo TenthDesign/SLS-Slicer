@@ -1,7 +1,9 @@
 """The plate in 3D: every copy of every part where it will be printed, shaded.
 
-Drag a part to move it on the plate, drag empty space to orbit, scroll to zoom,
-right-drag to pan, double-click to reset. In face-picking mode a click on a
+Drag a part to slide it across the plate (Shift: up and down), or drag one of the
+selected part's arrows to move it along X, Y or Z; arrow keys and Page Up/Down
+nudge it. Drag empty space to orbit, scroll to zoom, right-drag to pan,
+right-click for the part's menu, double-click to reset. In face-picking mode a click on a
 part lays it flat on the face clicked. Drawn with QPainter (back to front), so
 it needs no OpenGL.
 """
@@ -22,6 +24,8 @@ from .scene import at_spot, turned_normals
 from .views import _alpha, _mix, _overlay_text, _pen, paint_canvas
 
 PROBLEM = "#e5484d"
+AXES = (("X", "#e5484d", (1.0, 0, 0)), ("Y", "#30a46c", (0, 1.0, 0)), ("Z", "#0066cc", (0, 0, 1.0)))
+ARROW = 62  # px, length of a move arrow
 _LIGHT = np.array([-0.38, 0.74, 0.55])  # from above, a little left, behind the viewer
 
 
@@ -36,6 +40,8 @@ class SceneItem:
     file_normals: np.ndarray  # (n, 3) in the model file's own frame, for laying flat on a face
     spot: Spot
     tint: int = 0  # which pastel (theme.PASTELS)
+    edges: np.ndarray | None = None  # (n, 3) which sides of each face are sharp
+    parked: bool = False  # no place in the chamber: shown beside the plate
     placed: tuple | None = field(default=None, repr=False, compare=False)  # (spot, triangles, normals) at the spot
 
 
@@ -44,6 +50,8 @@ class ModelView(QWidget):
     moved = Signal(int, int, tuple)  # row, copy, new spot - while a part is dragged
     move_done = Signal()  # the drag ended
     face_picked = Signal(int, object)  # row, normal of the face clicked (model file frame)
+    menu_requested = Signal(int, int, object)  # row, copy, screen position
+    delete_requested = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -59,6 +67,9 @@ class ModelView(QWidget):
         self._press = None
         self._drag_item: SceneItem | None = None
         self._hover = None
+        self.selected_copy = 0
+        self._axis: int | None = None  # the move arrow being dragged
+        self._travel = 0.0  # px the mouse has moved since the press
         self.reset_view()
 
     # --- input from the window ----------------------------------------------------
@@ -102,6 +113,10 @@ class ModelView(QWidget):
             tops = [self._triangles(it)[0][..., 2].max() for it in self.items]
             height = min(Z, max([*tops, 1.25 * max(X, Y)]))
             lo, hi = np.array([-X / 2, -Y / 2, 0.0]), np.array([X / 2, Y / 2, height])
+            for it in self.items:
+                if it.parked:  # keep what waits beside the plate in sight
+                    pts = self._triangles(it)[0].reshape(-1, 3)
+                    lo, hi = np.minimum(lo, pts.min(axis=0)), np.maximum(hi, pts.max(axis=0))
         elif self.items:
             pts = np.concatenate([self._triangles(it)[0].reshape(-1, 3) for it in self.items])
             lo, hi = pts.min(axis=0), pts.max(axis=0)
@@ -131,9 +146,15 @@ class ModelView(QWidget):
     def mousePressEvent(self, event):
         pos = event.position()
         self._press = (pos, event.button())
-        self._drag_item = None
+        self._drag_item, self._axis, self._travel = None, None, 0.0
         if event.button() != Qt.LeftButton:
             return
+        if not self.picking:
+            axis = self._hit_arrow(pos)
+            if axis is not None:
+                self._axis, self._drag_item = axis, self.current_item()
+                self.setCursor(Qt.ClosedHandCursor)
+                return
         hit = self._hit(pos)
         if hit is None:
             return
@@ -141,7 +162,7 @@ class ModelView(QWidget):
         if self.picking:
             self.face_picked.emit(item.row, item.file_normals[face])
             return
-        self.selected.emit(item.row)
+        self._select(item)
         self._drag_item = item
         self.setCursor(Qt.ClosedHandCursor)
 
@@ -155,8 +176,14 @@ class ModelView(QWidget):
         last, button = self._press
         d = pos - last
         self._press = (pos, button)
+        self._travel += abs(d.x()) + abs(d.y())
         if self._drag_item is not None:
-            self._move_item(self._drag_item, d.x(), d.y())
+            if self._axis is not None:
+                self._move_along(self._drag_item, self._axis, d.x(), d.y())
+            elif event.modifiers() & Qt.ShiftModifier:
+                self._move_along(self._drag_item, 2, d.x(), d.y())
+            else:
+                self._move_item(self._drag_item, d.x(), d.y())
         elif button == Qt.LeftButton and not self.picking:
             self.yaw += math.radians(d.x() * 0.5)
             self.elev = min(max(self.elev + math.radians(d.y() * 0.4), 0.0), math.radians(90))
@@ -166,10 +193,100 @@ class ModelView(QWidget):
 
     def mouseReleaseEvent(self, event):
         if self._drag_item is not None:
-            self.move_done.emit()
-        self._press, self._drag_item = None, None
+            if self._travel > 0:
+                self.move_done.emit()
+        elif event.button() == Qt.RightButton and self._travel < 4:
+            hit = self._hit(event.position())
+            if hit is not None:
+                self._select(hit[0])
+                self.menu_requested.emit(hit[0].row, hit[0].copy, event.globalPosition().toPoint())
+        self._press, self._drag_item, self._axis = None, None, None
         self.setCursor(Qt.CrossCursor if self.picking else Qt.ArrowCursor)
         self.update()
+
+    def keyPressEvent(self, event):
+        item = self.current_item()
+        key = event.key()
+        if item is None or self.picking:
+            super().keyPressEvent(event)
+            return
+        if key in (Qt.Key_Delete, Qt.Key_Backspace):
+            self.delete_requested.emit()
+            return
+        step = 0.1 if event.modifiers() & Qt.ShiftModifier else 1.0
+        moves = {
+            Qt.Key_Left: (-step, 0, 0),
+            Qt.Key_Right: (step, 0, 0),
+            Qt.Key_Down: (0, -step, 0),
+            Qt.Key_Up: (0, step, 0),
+            Qt.Key_PageDown: (0, 0, -step),
+            Qt.Key_PageUp: (0, 0, step),
+        }
+        if key not in moves:
+            super().keyPressEvent(event)
+            return
+        self._move_by(item, np.array(moves[key], dtype=float))
+        self.move_done.emit()
+        self.update()
+
+    def _select(self, item: SceneItem) -> None:
+        self.selected_copy = item.copy
+        self.selected.emit(item.row)
+        self.update()
+
+    def current_item(self) -> SceneItem | None:
+        """The selected copy (or the first of the selected part)."""
+        mine = [it for it in self.items if it.row == self.selected_row]
+        return next((it for it in mine if it.copy == self.selected_copy), mine[0] if mine else None)
+
+    def arrows(self):
+        """(axis, screen start, screen end) of the selected part's move arrows."""
+        item = self.current_item()
+        if item is None or item.parked or self.picking:
+            return []
+        pts = self._triangles(item)[0].reshape(-1, 3)
+        lo, hi = pts.min(axis=0), pts.max(axis=0)
+        anchor = np.array([(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, hi[2]])
+        cam = self._camera()
+        _, scale, right, up, _, _ = cam
+        start = self._project(anchor, cam)
+        out = []
+        for i, (_, _, axis) in enumerate(AXES):
+            step = np.array([np.dot(axis, right), -np.dot(axis, up)])
+            if np.linalg.norm(step) > 0.25:  # an axis pointing at the viewer can't be dragged
+                out.append((i, start, start + step * ARROW))
+        return out
+
+    def _hit_arrow(self, pos: QPointF) -> int | None:
+        p = np.array([pos.x(), pos.y()])
+        best, found = 9.0, None
+        for axis, a, b in self.arrows():
+            ab = b - a
+            k = min(max(float((p - a) @ ab / (ab @ ab)), 0.25), 1.15)  # not at the shared middle
+            gap = float(np.linalg.norm(p - (a + k * ab)))
+            if gap < best:
+                best, found = gap, axis
+        return found
+
+    def _move_along(self, item: SceneItem, axis: int, dx: float, dy: float) -> None:
+        """Move along one axis by as much of a mouse move as points that way."""
+        _, scale, right, up, _, _ = self._camera()
+        unit = np.array(AXES[axis][2])
+        screen = np.array([unit @ right, -(unit @ up)]) * scale
+        length = float(screen @ screen)
+        if length > (0.2 * scale) ** 2:
+            self._move_by(item, unit * float(screen @ (dx, dy)) / length)
+
+    def _move_by(self, item: SceneItem, delta: np.ndarray) -> None:
+        x, y, z, turn = item.spot
+        x, y, z = x + delta[0], y + delta[1], z + delta[2]
+        if self.volume:
+            X, Y, Z = self.volume
+            x, y = min(max(x, -X / 2), X / 2), min(max(y, -Y / 2), Y / 2)
+            height = float(np.ptp(self._triangles(item)[0][..., 2]))
+            z = min(max(z, 0.0), max(Z - height, 0.0))
+        item.spot, item.parked = (float(x), float(y), float(z), turn), False
+        self.moved.emit(item.row, item.copy, item.spot)
 
     def mouseDoubleClickEvent(self, event):
         if self._hit(event.position()) is None:
@@ -193,14 +310,7 @@ class ModelView(QWidget):
         else:
             across, ahead = dx / scale, -dy / (scale * se)
         level = np.array([math.sin(self.yaw), math.cos(self.yaw), 0.0])
-        delta = across * right + ahead * level
-        x, y, z, turn = item.spot
-        x, y = x + delta[0], y + delta[1]
-        if self.volume:
-            X, Y, _ = self.volume
-            x, y = min(max(x, -X / 2), X / 2), min(max(y, -Y / 2), Y / 2)
-        item.spot = (float(x), float(y), z, turn)
-        self.moved.emit(item.row, item.copy, item.spot)
+        self._move_by(item, across * right + ahead * level)
 
     def _hit(self, pos: QPointF):
         """The part (SceneItem, face index) under a widget position, nearest first."""
@@ -249,10 +359,12 @@ class ModelView(QWidget):
         p.setRenderHint(QPainter.Antialiasing)
         if self.volume:
             self._paint_volume_top(p, cam)
+        self._paint_arrows(p)
+        self._paint_labels(p, cam, t)
         hint = (
             "click a face to lay the part flat on it"
             if self.picking
-            else "drag a part to move it · drag to orbit · right-drag to pan · scroll to zoom"
+            else "drag a part or its arrows to move · drag to orbit · right-click for options"
         )
         _overlay_text(p, self, hint, "bottom-left")
 
@@ -307,12 +419,48 @@ class ModelView(QWidget):
         p.setBrush(Qt.NoBrush)
         p.drawPolygon(top)
 
+    def _paint_arrows(self, p: QPainter) -> None:
+        for axis, a, b in self.arrows():
+            name, color, _ = AXES[axis]
+            along = (b - a) / np.linalg.norm(b - a)
+            side = np.array([-along[1], along[0]])
+            p.setPen(_pen(color, 3))
+            p.drawLine(QPointF(*a), QPointF(*(b - along * 8)))
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(color))
+            head = [b + along * 4, b - along * 10 + side * 7, b - along * 10 - side * 7]
+            p.drawPolygon(QPolygonF([QPointF(*q) for q in head]))
+            p.setPen(QColor(color))
+            p.drawText(QPointF(*(b + along * 12 + (-4, 4))), name)
+
+    def _paint_labels(self, p: QPainter, cam, t) -> None:
+        """The chamber's size, and the selected part's size and place: the scale."""
+        p.setPen(QColor(t["muted"]))
+        if self.volume:
+            X, Y, Z = self.volume
+            floor = np.array([[x, y, 0.0] for x in (-X / 2, X / 2) for y in (-Y / 2, Y / 2)])
+            corners = self._project(floor, cam)
+            low = corners[np.argmax(corners[:, 1])]  # the corner nearest the bottom of the screen
+            p.drawText(QPointF(low[0] - 70, min(low[1] + 20, self.height() - 40)), f"{X:g} × {Y:g} × {Z:g} mm chamber")
+        item = self.current_item()
+        if item is None:
+            return
+        pts = self._triangles(item)[0].reshape(-1, 3)
+        size = np.ptp(pts, axis=0)
+        text = f"{size[0]:.1f} × {size[1]:.1f} × {size[2]:.1f} mm"
+        if item.parked:
+            text += " · not in the chamber yet"
+        else:
+            text += f" · X {item.spot[0]:.1f}  Y {item.spot[1]:.1f}  Z {item.spot[2]:.1f}"
+        p.setPen(QColor(t["text"]))
+        p.drawText(self.rect().adjusted(16, 58, -16, 0), Qt.AlignTop | Qt.AlignHCenter, text)
+
     def _paint_parts(self, p: QPainter, cam, t) -> None:
         if not self.items:
             self._frame = None
             return
         _, _, _, _, into, _ = cam
-        tris, norms, owners, faces = [], [], [], []
+        tris, norms, owners, faces, sharp = [], [], [], [], []
         for i, item in enumerate(self.items):
             world, normals = self._triangles(item)
             front = normals @ into < 1e-9  # facing the viewer (closed meshes: skip the back)
@@ -320,11 +468,13 @@ class ModelView(QWidget):
             norms.append(normals[front])
             owners.append(np.full(int(front.sum()), i))
             faces.append(np.flatnonzero(front))
+            sharp.append(item.edges[front] if item.edges is not None else np.zeros((int(front.sum()), 3), bool))
         tris, norms = np.concatenate(tris), np.concatenate(norms)
-        owners, faces = np.concatenate(owners), np.concatenate(faces)
+        owners, faces, sharp = np.concatenate(owners), np.concatenate(faces), np.concatenate(sharp)
         dist = tris.mean(axis=1) @ into
         order = np.argsort(-dist)  # far ones first
         tris, norms, owners, faces, dist = tris[order], norms[order], owners[order], faces[order], dist[order]
+        sharp = sharp[order]
         screen = self._project(tris, cam)
         self._frame = (screen, owners, faces, dist)
 
@@ -338,6 +488,8 @@ class ModelView(QWidget):
                 base[i] = PROBLEM
             elif item.row == self.selected_row:
                 base[i] = t["accent"]
+            elif item.parked:
+                base[i] = t["faint"]
             else:
                 base[i] = theme.pastel(item.tint)
         # each colour runs from its own shaded tone to a slightly lighter one
@@ -347,7 +499,10 @@ class ModelView(QWidget):
         if self.picking and self._hover is not None:
             hover = (self.items.index(self._hover[0]), self._hover[1])
         p.setPen(Qt.NoPen)
-        for tri, owner, face, level in zip(screen.tolist(), owners.tolist(), faces.tolist(), levels.tolist()):
+        line = _pen(_alpha(t["shade"], 170), 1)
+        for tri, owner, face, level, edge in zip(
+            screen.tolist(), owners.tolist(), faces.tolist(), levels.tolist(), sharp.tolist()
+        ):
             if hover == (owner, face):
                 color = QColor(t["accent_glow"])
             else:
@@ -357,6 +512,12 @@ class ModelView(QWidget):
                 color = palette[key]
             p.setBrush(color)
             p.drawPolygon(QPolygonF([QPointF(*tri[0]), QPointF(*tri[1]), QPointF(*tri[2])]))
+            if any(edge):  # drawn with its face, so nearer faces cover it
+                p.setPen(line)
+                for i in range(3):
+                    if edge[i]:
+                        p.drawLine(QPointF(*tri[i]), QPointF(*tri[(i + 1) % 3]))
+                p.setPen(Qt.NoPen)
 
     def restyle(self) -> None:
         self.update()

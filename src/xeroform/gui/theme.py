@@ -1,7 +1,7 @@
 """Look and feel: colour tokens, the app style sheet, line icons and the XeroForm logo.
 
-Two themes, light (the default) and dark: quiet lilac-grey surfaces, one apricot
-accent for actions and the selection, and a pastel of its own for every part. Widgets and views read their colours from
+Two themes, light (the default) and dark: neutral surfaces, one blue
+accent for actions and the selection, and a grey of its own for every part. Widgets and views read their colours from
 `current()`; `apply()` switches theme for the whole app.
 """
 
@@ -16,102 +16,81 @@ from PySide6.QtGui import QColor, QGuiApplication, QIcon, QPainter, QPalette, QP
 from PySide6.QtSvg import QSvgRenderer
 
 ASSETS = os.path.join(os.path.dirname(__file__), "assets")
+# Apple-style tokens: one blue for everything you can act on, neutral surfaces, hairlines and
+# no chrome shadows. Status colours (ok, warn, problem) are for status only.
 LIGHT = {
-    "bg": "#f1f0f6",
-    "surface": "#fcfcfe",
-    "surface2": "#f3f2f8",
-    "raised": "#e7e5f0",
-    "base": "#f3f2f8",
-    "canvas": "#fcfcfe",
-    "plate": "#f3f2f9",
-    "border": "#e7e5f0",
-    "border_hi": "#d6d3e3",
-    "text": "#2b2935",
-    "muted": "#696677",
-    "faint": "#aaa7b8",
-    "fill": "#ffb995",  # behind dark text: the main button, ticks
-    "fill_hover": "#ffab80",
-    "accent": "#f28a5c",  # lines, icons, the selected part
-    "accent_glow": "#ec7a49",
-    "accent_text": "#4d2110",
-    "accent_soft": "#ffede3",
-    "accent_line": "#ffcfb6",
-    "hole": "#5c8ee6",
-    "hatch": "#a49dc6",
-    "grid": "#e5e3ee",
-    "warn_bg": "#fdf1d3",
-    "warn_text": "#6d4c08",
-    "ok": "#4fae85",
-    "warn": "#c98a12",
-    "toast_bg": "#35323f",
-    "toast_text": "#f5f3fa",
-    "shade": "#4b4470",  # the shaded side of parts
-    # glass: what the style sheet paints. Translucent panels over a soft wash, a bright
-    # top edge and a faint lower edge, the way a frosted sheet catches the light.
-    "wash_top": "#f8efeb",  # a faint warm light from the upper left
-    "wash_mid": "#f0eff6",
-    "wash_bottom": "#e4e4f1",  # cool in the far corner
-    "glass": "rgba(252, 252, 255, 0.72)",
-    "glass_hi": "rgba(255, 255, 255, 0.96)",  # the lit top edge
-    "glass_lo": "rgba(40, 36, 70, 0.07)",  # the edge in shade
-    "pane_top": "rgba(255, 255, 255, 0.98)",  # a raised control: brighter at the top
-    "pane_bottom": "rgba(244, 243, 250, 0.96)",
-    "pane_hover_top": "rgba(255, 255, 255, 1.0)",
-    "pane_hover_bottom": "rgba(236, 234, 245, 0.98)",
-    "well": "rgba(40, 36, 70, 0.045)",  # a sunken track: fields, segmented controls
-    "fill_top": "#ffc8ab",
-    "fill_hi": "rgba(255, 255, 255, 0.55)",
+    "bg": "#f5f5f7",
+    "surface": "#fafafc",
+    "surface2": "#f5f5f7",
+    "raised": "#e8e8ed",
+    "base": "#fafafc",
+    "canvas": "#fafafc",
+    "plate": "#f0f0f2",
+    "border": "#e0e0e0",
+    "border_hi": "#d2d2d7",
+    "divider": "#f0f0f0",
+    "text": "#1d1d1f",
+    "muted": "#6e6e73",
+    "faint": "#aeaeb2",
+    "fill": "#0066cc",
+    "fill_hover": "#0071e3",
+    "on_fill": "#fafafc",
+    "accent": "#0066cc",
+    "accent_glow": "#0071e3",
+    "accent_text": "#0057b0",
+    "accent_soft": "#e8f1fb",
+    "accent_line": "#b8d4f1",
+    "hole": "#6e6e73",
+    "hatch": "#8e8e93",
+    "grid": "#e0e0e0",
+    "warn_bg": "#fff4d6",
+    "warn_text": "#6b4a00",
+    "ok": "#248a3d",
+    "warn": "#b25000",
+    "toast_bg": "#1d1d1f",
+    "toast_text": "#f5f5f7",
+    "shade": "#3a3a3c",
+    "well": "#ececf0",
 }
 DARK = {
-    "bg": "#1a1920",
-    "surface": "#23222b",
-    "surface2": "#2c2a35",
-    "raised": "#3a3746",
-    "base": "#2c2a35",
-    "canvas": "#23222b",
-    "plate": "#2a2834",
-    "border": "#34313f",
-    "border_hi": "#4a4659",
-    "text": "#f0eef6",
-    "muted": "#a8a4b7",
-    "faint": "#6b677a",
-    "fill": "#ffb995",
-    "fill_hover": "#ffc8ab",
-    "accent": "#ff9f75",
-    "accent_glow": "#ffb795",
-    "accent_text": "#43200f",
-    "accent_soft": "#42322f",
-    "accent_line": "#80594a",
-    "hole": "#8fb5f6",
-    "hatch": "#8a84a8",
-    "grid": "#353241",
-    "warn_bg": "#40361f",
-    "warn_text": "#f6d68c",
-    "ok": "#86d8b4",
-    "warn": "#f2c66d",
-    "toast_bg": "#efedf6",
-    "toast_text": "#2b2935",
-    "shade": "#2a2540",
-    "wash_top": "#29242a",
-    "wash_mid": "#1b1a20",
-    "wash_bottom": "#121218",
-    "glass": "rgba(44, 43, 54, 0.72)",
-    "glass_hi": "rgba(255, 255, 255, 0.11)",
-    "glass_lo": "rgba(0, 0, 0, 0.30)",
-    "pane_top": "rgba(255, 255, 255, 0.11)",
-    "pane_bottom": "rgba(255, 255, 255, 0.05)",
-    "pane_hover_top": "rgba(255, 255, 255, 0.17)",
-    "pane_hover_bottom": "rgba(255, 255, 255, 0.09)",
-    "well": "rgba(0, 0, 0, 0.22)",
-    "fill_top": "#ffd2bb",
-    "fill_hi": "rgba(255, 255, 255, 0.45)",
+    "bg": "#161617",
+    "surface": "#1d1d1f",
+    "surface2": "#2c2c2e",
+    "raised": "#3a3a3c",
+    "base": "#2c2c2e",
+    "canvas": "#1d1d1f",
+    "plate": "#262628",
+    "border": "#38383a",
+    "border_hi": "#48484a",
+    "divider": "#2c2c2e",
+    "text": "#f5f5f7",
+    "muted": "#a1a1a6",
+    "faint": "#636366",
+    "fill": "#0066cc",
+    "fill_hover": "#0071e3",
+    "on_fill": "#fafafc",
+    "accent": "#2997ff",
+    "accent_glow": "#52adff",
+    "accent_text": "#86c2ff",
+    "accent_soft": "#17324d",
+    "accent_line": "#28527c",
+    "hole": "#a1a1a6",
+    "hatch": "#8e8e93",
+    "grid": "#38383a",
+    "warn_bg": "#3d3214",
+    "warn_text": "#ffd873",
+    "ok": "#30d158",
+    "warn": "#ff9f0a",
+    "toast_bg": "#f5f5f7",
+    "toast_text": "#1d1d1f",
+    "shade": "#141416",
+    "well": "#2c2c2e",
 }
-# One per part, in the parts list and on the plate. No orange or red: those mean
-# "selected" and "problem".
-PASTELS = ("#a9cdf2", "#a6dec4", "#cbbaf0", "#f3dc98", "#edb9d9", "#9bdce0", "#cbdf9f", "#b0b9f3")
+# One per part, in the parts list and on the plate: neutral greys, so blue always means "selected".
+PASTELS = ("#b9bcc4", "#d3d5da", "#9fa3ac", "#c6c2bc", "#aeb7bf", "#dedbd5", "#929aa3", "#bfc7c2")
 MODES = ("dark", "light", "system")
 DEFAULT_MODE = "light"
-LOOK = 2  # raise it when a redesign changes the default theme
+LOOK = 3  # raise it when a redesign changes the default theme
 
 _current = dict(LIGHT)
 _mode = DEFAULT_MODE
@@ -172,7 +151,7 @@ def _palette() -> QPalette:
         QPalette.Button: t["surface"],
         QPalette.ButtonText: t["text"],
         QPalette.Highlight: t["fill"],
-        QPalette.HighlightedText: t["accent_text"],
+        QPalette.HighlightedText: t["on_fill"],
         QPalette.ToolTipBase: t["surface"],
         QPalette.ToolTipText: t["text"],
         QPalette.PlaceholderText: t["muted"],
@@ -213,16 +192,14 @@ def _icon_file(name: str, color: str) -> str:
 def _stylesheet() -> str:
     t = dict(
         _current,
-        check=_icon_file("check-mark", _current["accent_text"]),
+        check=_icon_file("check-mark", _current["on_fill"]),
         chevron=_icon_file("chevron-down", _current["muted"]),
         up=_icon_file("chevron-up", _current["muted"]),
     )
     return """
 * {{ outline: 0; }}
 QWidget {{ color: {text}; font-size: 13px; }}
-QMainWindow, QWidget#root {{ border: none;
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 {wash_top}, stop:0.45 {wash_mid},
-    stop:1 {wash_bottom}); }}
+QMainWindow, QWidget#root {{ border: none; background: {bg}; }}
 QFrame#header {{ background: transparent; border: none; }}
 QLabel#wordmark {{ font-size: 16px; font-weight: 600; }}
 QLabel#pillTitle {{ font-weight: 600; }}
@@ -231,26 +208,22 @@ QLabel#hint {{ font-size: 12px; }}
 QLabel#dirtyDot {{ color: {accent}; font-size: 11px; }}
 QLabel#heading {{ font-size: 14px; font-weight: 600; }}
 
-QFrame#card {{ background: {glass}; border-radius: 22px; border-width: 1px; border-style: solid;
-    border-color: {glass_hi} {glass_lo} {glass_lo} {glass_hi}; }}
+QFrame#card {{ background: {surface}; border: 1px solid {border}; border-radius: 11px; }}
 QFrame#section {{ background: transparent; border: none; }}
 QFrame#card QLabel, QFrame#card QCheckBox {{ background: transparent; }}
 QToolButton#cardHeader {{ font-size: 14px; font-weight: 600; padding: 2px 0; border: none; }}
 QToolButton#cardHeader:hover {{ background: transparent; color: {accent_glow}; }}
 
-QPushButton {{ border-radius: 16px; padding: 8px 18px; font-weight: 500; border-width: 1px; border-style: solid;
-    border-color: {glass_hi} {glass_lo} {glass_lo} {glass_hi};
-    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 {pane_top}, stop:1 {pane_bottom}); }}
-QPushButton:hover {{ background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 {pane_hover_top},
-    stop:1 {pane_hover_bottom}); }}
-QPushButton:pressed {{ background: {border_hi}; }}
+QPushButton {{ border-radius: 16px; padding: 8px 18px; font-weight: 400; border: 1px solid {border};
+    background: {surface}; }}
+QPushButton:hover {{ background: {surface2}; }}
+QPushButton:pressed {{ background: {raised}; }}
 QPushButton:focus {{ border-color: {accent}; }}
 QPushButton:disabled {{ color: {faint}; }}
-QPushButton#primary {{ color: {accent_text}; font-weight: 600; padding: 8px 26px;
-    border-color: {fill_hi} transparent transparent transparent;
-    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 {fill_top}, stop:1 {fill}); }}
-QPushButton#primary:hover {{ background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 {fill}, stop:1 {fill_hover}); }}
-QPushButton#primary:pressed {{ background: {accent}; }}
+QPushButton#primary {{ color: {on_fill}; font-weight: 600; padding: 8px 26px; background: {fill};
+    border-color: {fill}; }}
+QPushButton#primary:hover {{ background: {fill_hover}; border-color: {fill_hover}; }}
+QPushButton#primary:pressed {{ background: {fill}; }}
 QPushButton#primary:disabled {{ background: {well}; color: {faint}; border-color: transparent; }}
 
 QToolButton {{ background: transparent; border: 1px solid transparent; border-radius: 12px; padding: 6px 8px; }}
@@ -258,30 +231,27 @@ QToolButton:hover {{ background: {well}; }}
 QToolButton:pressed {{ background: {border_hi}; }}
 QToolButton:focus {{ border-color: {accent_line}; }}
 QToolButton:disabled {{ color: {faint}; background: transparent; }}
-QToolButton#soft {{ border-radius: 16px; padding: 8px 12px; font-weight: 500; border-width: 1px; border-style: solid;
-    border-color: {glass_hi} {glass_lo} {glass_lo} {glass_hi};
-    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 {pane_top}, stop:1 {pane_bottom}); }}
-QToolButton#soft:hover {{ background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 {pane_hover_top},
-    stop:1 {pane_hover_bottom}); }}
-QToolButton#soft:checked, QToolButton#strong {{ background: {accent_soft}; }}
+QToolButton#soft {{ border-radius: 16px; padding: 8px 12px; font-weight: 400; border: 1px solid {border};
+    background: {surface}; }}
+QToolButton#soft:hover {{ background: {surface2}; }}
+QToolButton#soft:checked, QToolButton#strong {{ background: {accent_soft}; color: {accent_text}; }}
 QToolButton#strong {{ border-radius: 16px; padding: 8px 12px; font-weight: 600; border-color: transparent; }}
 QToolButton#strong:hover {{ background: {accent_line}; }}
 QToolButton#soft:disabled, QToolButton#strong:disabled {{ background: {well}; border-color: transparent; }}
 QToolButton#chip {{ border-radius: 14px; padding: 5px 12px; color: {muted}; }}
 QToolButton#chip:hover {{ color: {text}; }}
-QToolButton#chip:checked {{ background: {surface2}; color: {text}; font-weight: 500; }}
+QToolButton#chip:checked {{ background: {surface2}; color: {text}; font-weight: 600; }}
 QFrame#segmented {{ background: {well}; border: none; border-radius: 17px; }}
-QFrame#segmentThumb {{ border-radius: 14px; border-width: 1px; border-style: solid;
-    border-color: {glass_hi} {glass_lo} {glass_lo} {glass_hi};
-    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 {pane_top}, stop:1 {pane_bottom}); }}
+QFrame#segmentThumb {{ border-radius: 14px; border: 1px solid {border}; background: {surface}; }}
 QToolButton#segment {{ background: transparent; border-radius: 14px; padding: 6px 14px; color: {muted};
-                      font-weight: 500; }}
+                      font-weight: 400; }}
 QToolButton#segment:hover, QToolButton#segment:checked {{ color: {text}; }}
+QToolButton#segment:checked {{ font-weight: 600; }}
 
 QDoubleSpinBox, QSpinBox, QComboBox, QLineEdit {{ background: {well}; border: 1px solid transparent;
-    border-radius: 12px; padding: 5px 10px; min-height: 20px; selection-background-color: {fill};
-    selection-color: {accent_text}; }}
-QDoubleSpinBox:hover, QSpinBox:hover, QComboBox:hover {{ background: {glass}; border-color: {glass_lo}; }}
+    border-radius: 11px; padding: 5px 10px; min-height: 20px; selection-background-color: {fill};
+    selection-color: {on_fill}; }}
+QDoubleSpinBox:hover, QSpinBox:hover, QComboBox:hover {{ border-color: {border_hi}; }}
 QDoubleSpinBox:focus, QSpinBox:focus, QComboBox:focus, QLineEdit:focus {{ border-color: {accent};
     background: {surface}; }}
 QDoubleSpinBox:disabled, QSpinBox:disabled {{ color: {faint}; }}
@@ -294,7 +264,7 @@ QComboBox QAbstractItemView {{ background: {surface}; border: 1px solid {border}
     padding: 4px; selection-background-color: {accent_soft}; selection-color: {text}; }}
 
 QCheckBox {{ spacing: 9px; }}
-QCheckBox::indicator {{ width: 16px; height: 16px; border-radius: 6px; border: 1px solid {border_hi};
+QCheckBox::indicator {{ width: 16px; height: 16px; border-radius: 5px; border: 1px solid {border_hi};
     background: {surface}; }}
 QCheckBox::indicator:hover, QCheckBox::indicator:focus {{ border-color: {accent}; }}
 QCheckBox::indicator:checked {{ background: {fill}; border-color: {fill}; image: url({check}); }}
@@ -323,15 +293,15 @@ QScrollBar::add-page, QScrollBar::sub-page {{ background: transparent; }}
 
 QPlainTextEdit {{ background: {well}; border: none; border-radius: 14px; padding: 10px;
     font-family: Menlo, Consolas, monospace; font-size: 12px; color: {muted};
-    selection-background-color: {fill}; selection-color: {accent_text}; }}
+    selection-background-color: {fill}; selection-color: {on_fill}; }}
 QSplitter::handle {{ background: transparent; width: 12px; }}
 
-QFrame#banner {{ background: {warn_bg}; border: none; border-radius: 18px; }}
+QFrame#banner {{ background: {warn_bg}; border: none; border-radius: 11px; }}
 QFrame#banner QLabel {{ color: {warn_text}; background: transparent; }}
 QFrame#tile QLabel {{ background: transparent; }}
 QLabel#tileValue {{ font-size: 16px; font-weight: 600; }}
 QLabel#tileLabel {{ color: {muted}; font-size: 12px; }}
-QFrame#toast {{ background: {toast_bg}; border: none; border-radius: 18px; }}
+QFrame#toast {{ background: {toast_bg}; border: none; border-radius: 11px; }}
 QFrame#toast QLabel {{ color: {toast_text}; background: transparent; }}
 QFrame#card QLabel#emptyPicture {{ background: {accent_soft}; border-radius: 24px; }}
 QLabel#emptyTitle {{ font-size: 18px; font-weight: 600; }}

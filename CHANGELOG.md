@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- New look: one blue accent, neutral surfaces and hairlines in place of the glass panels and apricot, and
+  grey parts so that blue always means selected.
+- Parts are drawn with their sharp edges and keep their real shape (thin frames no longer turn into blocks).
+- Move parts in X, Y and Z with drag arrows or the keyboard; right-click a part to duplicate, remove or drop it.
+- Parts with no place in the chamber wait beside the plate instead of disappearing.
+
 ## 0.1.0 (2026-12-31)
 
 First Tenth Slicer release. The Mac app also comes as a .dmg.
