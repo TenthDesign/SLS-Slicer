@@ -204,6 +204,8 @@ def _centre(placements: list[Placement]) -> list[Placement]:
 
 _CELLS = 128  # voxel grid cells across the plate's longer side...
 _MIN_PITCH = 0.5  # ...but no finer than this (mm)
+_MUCH_SURFACE = 40_000  # mm^2 of parts; above this the grid is _COARSE mm, so it stays quick
+_COARSE = 1.0
 _EMPTY = -(10**6)  # "no material" in a column
 
 
@@ -230,13 +232,19 @@ def _boxes(mesh: trimesh.Trimesh, pitch: float) -> np.ndarray:
     """(n, 2, 3) bounding boxes (min, max corner) of the mesh's triangles, split
     until no edge is longer than half a column: each one then touches at most
     2 x 2 columns, and claims little more than it covers."""
-    vertices, faces = mesh.vertices, mesh.faces
-    longest = float(np.max(mesh.edges_unique_length)) if len(mesh.edges_unique) else 0.0
-    if longest > pitch / 2:
-        steps = int(np.ceil(np.log2(longest / (pitch / 2)))) + 2
-        vertices, faces = trimesh.remesh.subdivide_to_size(vertices, faces, max_edge=pitch / 2, max_iter=steps)
-    tri = vertices[faces]
-    return np.stack([tri.min(axis=1), tri.max(axis=1)], axis=1)
+    tri = np.asarray(mesh.triangles, dtype=float)
+    longest = np.linalg.norm(tri - np.roll(tri, 1, axis=1), axis=2).max(axis=1)
+    pieces = np.maximum(np.ceil(longest / (pitch / 2) - 1e-9), 1).astype(int)  # along each side
+    out = []
+    for n in np.unique(pieces):  # every triangle cut into n x n alike ones, all at once
+        # the n * n small triangles of one, as weights of the big one's three corners
+        up = [((i, j), (i + 1, j), (i, j + 1)) for i in range(n) for j in range(n - i)]
+        down = [((i + 1, j), (i + 1, j + 1), (i, j + 1)) for i in range(n) for j in range(n - i - 1)]
+        steps = np.array(up + down, dtype=float) / n
+        weights = np.concatenate([1 - steps.sum(axis=2, keepdims=True), steps], axis=2)
+        small = np.einsum("kcw,twx->tkcx", weights, tri[pieces == n]).reshape(-1, 3, 3)
+        out.append(np.stack([small.min(axis=1), small.max(axis=1)], axis=1))
+    return np.concatenate(out)
 
 
 def _columns(boxes: np.ndarray, pitch: float, grid: tuple[int, int] | None = None) -> tuple[np.ndarray, np.ndarray]:
@@ -251,9 +259,9 @@ def _columns(boxes: np.ndarray, pitch: float, grid: tuple[int, int] | None = Non
     top = np.full((w, d), _EMPTY, dtype=np.int64)
     for ix in (lo[:, 0], hi[:, 0]):
         for iy in (lo[:, 1], hi[:, 1]):
-            cx, cy = np.clip(ix, 0, w - 1), np.clip(iy, 0, d - 1)
-            np.minimum.at(bottom, (cx, cy), lo[:, 2])
-            np.maximum.at(top, (cx, cy), hi[:, 2])
+            column = np.clip(ix, 0, w - 1) * d + np.clip(iy, 0, d - 1)  # one index: much faster
+            np.minimum.at(bottom.reshape(-1), column, lo[:, 2])
+            np.maximum.at(top.reshape(-1), column, hi[:, 2])
     return bottom, top
 
 
@@ -274,7 +282,10 @@ def _gap_offsets(spacing: float, pitch: float) -> list[tuple[int, int, int]]:
 
 def _turn(boxes: np.ndarray, turn: int) -> np.ndarray:
     """Triangle boxes turned, with their min corner moved to the origin."""
-    boxes = np.sort(boxes @ turn_matrix(turn).T, axis=1)
+    m = turn_matrix(turn)  # only swaps and flips the axes
+    if not np.array_equal(m, np.eye(3)):
+        a, b = boxes[:, 0] @ m.T, boxes[:, 1] @ m.T
+        boxes = np.stack([np.minimum(a, b), np.maximum(a, b)], axis=1)
     return boxes - boxes[:, 0].min(axis=0)
 
 
@@ -349,6 +360,8 @@ def pack_shapes(
 def _pack_shapes(meshes, sizes, volume, spacing, allow_rotation, names, rule, shapes, pinned) -> list[Placement]:
     X, Y, Z = volume
     pitch = max(max(X, Y) / _CELLS, _MIN_PITCH)
+    if sum(m.area for m in meshes) > _MUCH_SURFACE:
+        pitch = max(pitch, _COARSE)
     offsets = _gap_offsets(spacing, pitch)
     r = max(abs(a) for a, _, _ in offsets)
     floor_x, floor_y = X - 2 * spacing, Y - 2 * spacing  # where parts may go

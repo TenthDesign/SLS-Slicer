@@ -130,6 +130,7 @@ class ProjectsMixin:
                 "These models were not found and are left out:\n\n" + "\n".join(p.path for p in missing),
             )
 
+        self.packed_for = None
         self.hand_placed = any(p.spots for p in found)  # saved places are always placed by hand
 
         def done():
@@ -219,6 +220,8 @@ class ProjectsMixin:
             self.store.setValue("look", theme.LOOK)
         theme.apply(QApplication.instance(), self.store.value("theme", theme.DEFAULT_MODE))
         self._restyle()
+        self.settings.advanced_button.setChecked(self.store.value("advanced", False, type=bool))
+        self.settings._summarise()
         try:
             saved = self.store.value("last_settings")
             if saved:

@@ -60,12 +60,14 @@ __all__ = ["APP_NAME", "MainWindow"]
 
 PLATE, LAYERS, STACK = range(3)  # the viewer's tabs
 PACK_SECONDS = 20.0  # how long to look for a tighter build
+TIGHTEST_SECONDS, TIGHTEST_PITCH = 180.0, 0.75  # the "tightest packing" search, and its grid (mm)
 SCENE_FACES = 20000  # triangles drawn for the whole plate, shared between the copies
 _SETTING_NAMES = {
     **{spec[0]: spec[1] for specs in NUMBER_FIELDS.values() for spec in specs},
     "scan_order": "Scan order",
     "allow_rotation": "Turn parts",
     "tip_parts": "Tip parts",
+    "tightest_pack": "Tightest packing",
     "use_volume": "Build volume",
     "volume": "Build volume",
 }
@@ -87,6 +89,7 @@ class MainWindow(WindowLayoutMixin, ProjectsMixin, PlaybackMixin, QMainWindow):
         self.stale = False
         self._revision = 0
         self.tasks: set[Task] = set()
+        self.packed_for: tuple | None = None  # (only ticked, settings) of a packed, untouched build
         self.slicing: Task | None = None
         self._themed: list = []  # widgets with a restyle() to call on theme change
 
@@ -150,6 +153,8 @@ class MainWindow(WindowLayoutMixin, ProjectsMixin, PlaybackMixin, QMainWindow):
         self.orientation.picking_changed.connect(self._picking_changed)
         self.part_settings.settings_changed.connect(lambda _: self.parts.selected_settings_changed())
         self.settings.changed.connect(self._settings_changed)
+        self.settings.advanced_toggled.connect(self.part_settings.set_advanced)
+        self.settings.advanced_toggled.connect(lambda on: self.store.setValue("advanced", on))
         self.model_view.selected.connect(self.parts.select_row)
         self.model_view.moved.connect(self._part_moved)
         self.model_view.move_done.connect(self._move_done)
@@ -307,7 +312,6 @@ class MainWindow(WindowLayoutMixin, ProjectsMixin, PlaybackMixin, QMainWindow):
     def _selection_changed(self, info) -> None:
         self.orientation.set_part(info)
         self.part_settings.set_part(info)
-        self.part_settings.setVisible(info is not None)
         self.model_view.set_selected(self.parts.selected_row())
 
     def _set_view_option(self, name: str, on: bool) -> None:
@@ -350,7 +354,7 @@ class MainWindow(WindowLayoutMixin, ProjectsMixin, PlaybackMixin, QMainWindow):
                 info.rotation, info.settings, info.spots = rotation, dict(own), list(spots)
             self.parts.set_rows([(info, copies) for info, _, copies, _, _ in rows], self.parts.selected_row())
             self.settings.set_state(dict(settings))
-            self.hand_placed = hand_placed
+            self.hand_placed, self.packed_for = hand_placed, None
         finally:
             self._restoring = False
         self._arranged_key = self._layout_key()  # the places restored belong to this state
@@ -528,6 +532,10 @@ class MainWindow(WindowLayoutMixin, ProjectsMixin, PlaybackMixin, QMainWindow):
         state = self.settings.state()
         return tuple(state["volume"]) if state["use_volume"] else None
 
+    def _pack_settings(self) -> tuple:
+        state = self.settings.state()
+        return state["part_spacing"], state["tip_parts"], state["tightest_pack"]
+
     def _update_layout(self) -> None:
         """After an edit: pack the parts again (or only new copies, once parts were
         placed by hand), or just redraw them."""
@@ -542,6 +550,11 @@ class MainWindow(WindowLayoutMixin, ProjectsMixin, PlaybackMixin, QMainWindow):
         if self._volume() is None or not rows or self.busy():
             self._refresh_plate()
             return
+        if self.packed_for and self.packed_for[1] != self._pack_settings():
+            only_ticked, _ = self.packed_for
+            self.packed_for = (only_ticked, self._pack_settings())
+            if self.pack(only_ticked):
+                return
         missing = any(len(info.spots) < copies for info, copies in rows)
         if missing:  # in sight while a place is found
             self._refresh_plate()
@@ -607,7 +620,7 @@ class MainWindow(WindowLayoutMixin, ProjectsMixin, PlaybackMixin, QMainWindow):
                 self.history.amend()  # part of the edit that asked for it
                 self._refresh_plate()
             else:
-                self.hand_placed = False
+                self.hand_placed, self.packed_for = False, None
                 self._changed()
 
         def finished():
@@ -620,7 +633,7 @@ class MainWindow(WindowLayoutMixin, ProjectsMixin, PlaybackMixin, QMainWindow):
         self._arranging.finished.connect(finished)
         return self._arranging
 
-    def pack(self, only_ticked: bool = False, seconds: float = PACK_SECONDS) -> Task | None:
+    def pack(self, only_ticked: bool = False, seconds: float | None = None) -> Task | None:
         """Find the tightest build in the background, by the parts' real shapes.
         only_ticked: the other parts stay where they are and are packed around."""
         rows = self.parts.rows()
@@ -637,6 +650,9 @@ class MainWindow(WindowLayoutMixin, ProjectsMixin, PlaybackMixin, QMainWindow):
         if config.build_volume is None:
             self.toast("Turn on the build volume to lay out the plate.", "warning")
             return None
+        if seconds is None:
+            seconds = TIGHTEST_SECONDS if config.tightest_pack else PACK_SECONDS
+        pitch = TIGHTEST_PITCH if config.tightest_pack else 1.0
         turns = ANY_WAY_UP if config.tip_parts else UPRIGHT if config.allow_rotation else (0,)
         work = [(info.mesh, info.rotation, copies, list(info.spots), info.name, info.ticked) for info, copies in rows]
         whole = all(len(info.spots) >= copies for info, copies in rows)
@@ -665,6 +681,7 @@ class MainWindow(WindowLayoutMixin, ProjectsMixin, PlaybackMixin, QMainWindow):
                         names,
                         pinned,
                         seconds=seconds,
+                        pitch=pitch,
                         progress=progress,
                     ),
                     "",
@@ -679,6 +696,7 @@ class MainWindow(WindowLayoutMixin, ProjectsMixin, PlaybackMixin, QMainWindow):
             if self._layout_key() != key:
                 self.toast("The parts changed while packing - pack again.", "warning")
                 return
+            self.packed_for = (only_ticked, self._pack_settings())  # kept packed from now on
             if sound and (error or height > before + (0.05 if only_ticked else -0.05)):
                 self.toast(f"Already as tight as I could find: {before:.1f} mm high.")
                 return
@@ -766,6 +784,7 @@ class MainWindow(WindowLayoutMixin, ProjectsMixin, PlaybackMixin, QMainWindow):
                     item.copy = self.model_view.selected_copy = len(info.spots) - 1
 
     def _move_done(self) -> None:
+        self.packed_for = None  # placed by hand: leave it where it was put
         self.hand_placed = True
         self._changed()
 

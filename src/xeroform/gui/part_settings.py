@@ -22,6 +22,7 @@ class PartSettingsPanel(Card):
     def __init__(self, parent=None):
         super().__init__("Laser for this part", parent=parent, flat=True)
         self.part = None  # PartInfo of the selected part
+        self.advanced = False  # shown for those who asked, or for a part that has its own
         self.build = SliceConfig()  # the build's settings, which a part follows by default
         self.placeholder = QLabel("Select a part to give it settings of its own.")
         self.placeholder.setObjectName("hint")
@@ -63,6 +64,11 @@ class PartSettingsPanel(Card):
         self.placeholder.setVisible(part is None)
         self.editor.setVisible(part is not None)
         self._show()
+        self.set_advanced(self.advanced)
+
+    def set_advanced(self, on: bool) -> None:
+        self.advanced = on
+        self.setVisible(self.part is not None and (on or bool(self.part.settings)))
 
     def set_build(self, config: SliceConfig) -> None:
         self.build = config

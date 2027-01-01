@@ -30,6 +30,7 @@ class SliceConfig:
     part_spacing: float = 3.0  # mm between packed parts, and from the walls
     allow_rotation: bool = True  # let the packer turn parts about Z (in 90 deg steps)
     tip_parts: bool = True  # let the tight packer also tip parts onto another side
+    tightest_pack: bool = False  # Pack searches much longer, on a finer grid
 
     # calibration, measured from test prints (TUNING.md). All off by default
     beam_offset: float = 0.0  # mm outlines move inwards, so parts don't print fat
