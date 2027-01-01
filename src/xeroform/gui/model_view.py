@@ -208,7 +208,8 @@ class ModelView(QWidget):
         item = self.current_item()
         key = event.key()
         if item is None or self.picking:
-            return super().keyPressEvent(event)
+            super().keyPressEvent(event)
+            return
         if key in (Qt.Key_Delete, Qt.Key_Backspace):
             self.delete_requested.emit()
             return
@@ -222,7 +223,8 @@ class ModelView(QWidget):
             Qt.Key_PageUp: (0, 0, step),
         }
         if key not in moves:
-            return super().keyPressEvent(event)
+            super().keyPressEvent(event)
+            return
         self._move_by(item, np.array(moves[key], dtype=float))
         self.move_done.emit()
         self.update()
