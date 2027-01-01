@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- New look: one blue accent, neutral surfaces and hairlines in place of the glass panels and apricot, and
+  grey parts so that blue always means selected.
+
 ## 0.1.0 (2026-12-31)
 
 First Tenth Slicer release. The Mac app also comes as a .dmg.

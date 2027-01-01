@@ -236,7 +236,7 @@ class PartRow(QStyledItemDelegate):
         p.setBrush(QColor(t["fill"] if info.ticked else t["surface"]))
         p.drawRoundedRect(box, 6, 6)
         if info.ticked:
-            theme.icon("check-mark", t["accent_text"]).paint(p, box.adjusted(3, 3, -3, -3).toRect())
+            theme.icon("check-mark", t["on_fill"]).paint(p, box.adjusted(3, 3, -3, -3).toRect())
         x = box.right() + 10
         icon = index.data(Qt.DecorationRole)
         if icon is not None and not icon.isNull():  # it has laser settings of its own
