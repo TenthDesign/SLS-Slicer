@@ -15,9 +15,11 @@ import logging
 import os
 import time
 
+import numpy as np
 from PySide6.QtCore import QSettings, Qt, QTimer, QUrl, qVersion
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
+    QMenu,
     QApplication,
     QFileDialog,
     QMainWindow,
@@ -46,7 +48,7 @@ from .orientation import outline_edges
 from .panels import NUMBER_FIELDS
 from .playback import PlaybackMixin
 from .projects import ProjectsMixin
-from .scene import DISPLAY_FACES, for_drawing, posed, simplified
+from .scene import creases, DISPLAY_FACES, for_drawing, posed, simplified
 from .tasks import Task, collect_garbage_on_gui_thread
 from .updates import LATEST_URL, UpdateChecker, install_command
 from .widgets import Toast
@@ -152,6 +154,10 @@ class MainWindow(WindowLayoutMixin, ProjectsMixin, PlaybackMixin, QMainWindow):
         self.model_view.moved.connect(self._part_moved)
         self.model_view.move_done.connect(self._move_done)
         self.model_view.face_picked.connect(self._face_picked)
+        self.model_view.menu_requested.connect(self._part_menu)
+        self.model_view.delete_requested.connect(self.parts.remove_selected)
+        self.parts.table.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.parts.table.customContextMenuRequested.connect(self._list_menu)
         self._restore_state()
         self.dirty = False
         self.history.reset()
@@ -263,7 +269,7 @@ class MainWindow(WindowLayoutMixin, ProjectsMixin, PlaybackMixin, QMainWindow):
         if not self.parts.rows():
             self.layer_info.setText("")
             return
-        n = len(self.model_view.items)
+        n = sum(not it.parked for it in self.model_view.items)
         text = f"{n} part{'s' if n != 1 else ''} on the plate" + (" · places kept" if self.hand_placed else "")
         missing = sum(copies for _, copies in self.parts.rows()) - n
         if missing > 0 and self.plate_error:
@@ -537,6 +543,8 @@ class MainWindow(WindowLayoutMixin, ProjectsMixin, PlaybackMixin, QMainWindow):
             self._refresh_plate()
             return
         missing = any(len(info.spots) < copies for info, copies in rows)
+        if missing:  # in sight while a place is found
+            self._refresh_plate()
         if not self.hand_placed and self._layout_key() != self._arranged_key:
             self.arrange(automatic=True)
         elif missing and self._layout_key() != self._arranged_key:
@@ -706,7 +714,9 @@ class MainWindow(WindowLayoutMixin, ProjectsMixin, PlaybackMixin, QMainWindow):
                 self._posed.clear()
             lighter = for_drawing(info.display, faces)
             m = posed(lighter, info.rotation, scale)
-            self._posed[key] = (m, m.triangles, m.face_normals, lighter.face_normals)
+            if np.all(m.extents > 0):  # reducing moves corners a hair: keep the true size
+                m.apply_scale(info.size(scale) / m.extents)
+            self._posed[key] = (m, m.triangles, m.face_normals, lighter.face_normals, creases(m))
         return self._posed[key]
 
     def _refresh_plate(self) -> None:
@@ -716,26 +726,32 @@ class MainWindow(WindowLayoutMixin, ProjectsMixin, PlaybackMixin, QMainWindow):
         total = sum(copies for _, copies in rows)
         faces = int(min(max(SCENE_FACES // max(total, 1), 400), DISPLAY_FACES))
         items, meshes, placements, names = [], [], [], []
+        placed, beside = [], 8.0
         for row, (info, copies) in enumerate(rows):
             if info.display is None:
                 continue
-            mesh, triangles, normals, file_normals = self._display(info, scale, faces)
+            mesh, triangles, normals, file_normals, edges = self._display(info, scale, faces)
             for c in range(copies):
                 if c < len(info.spots):
                     spot = info.spots[c]
                 elif volume is None:
                     spot = (0.0, 0.0, 0.0, 0)  # no plate to lay out: in the middle
-                else:
-                    continue  # not placed yet
-                items.append(SceneItem(row, c, triangles, normals, file_normals, spot, info.tint))
+                else:  # no place yet, or none left: wait beside the plate, in sight
+                    width = float(mesh.extents[0])
+                    spot = (volume[0] / 2 + beside + width / 2, 0.0, 0.0, 0)
+                    beside += width + 5
+                    items.append(SceneItem(row, c, triangles, normals, file_normals, spot, info.tint, edges, True))
+                    continue
+                items.append(SceneItem(row, c, triangles, normals, file_normals, spot, info.tint, edges))
+                placed.append(items[-1])
                 placements.append(placement_at(mesh, len(meshes), spot))
                 meshes.append(mesh)
                 names.append(info.name + (f" #{c + 1}" if copies > 1 else ""))
         found = []
-        if volume is not None and items:
+        if volume is not None and meshes:
             found = problems(meshes, placements, volume, self.settings.state()["part_spacing"], names, samples=6000)
         self.plate_problems = [p.message for p in found]
-        bad = {(items[i].row, items[i].copy) for p in found for i in p.parts}
+        bad = {(placed[i].row, placed[i].copy) for p in found for i in p.parts}
         self.model_view.set_scene(items, volume, self.parts.selected_row(), bad)
         self._show_info()
 
@@ -743,10 +759,54 @@ class MainWindow(WindowLayoutMixin, ProjectsMixin, PlaybackMixin, QMainWindow):
         info = self.parts.info(row)
         if copy < len(info.spots):
             info.spots[copy] = spot
+        else:  # brought in from beside the plate
+            info.spots.append(spot)
+            for item in self.model_view.items:
+                if item.row == row and item.copy == copy:
+                    item.copy = self.model_view.selected_copy = len(info.spots) - 1
 
     def _move_done(self) -> None:
         self.hand_placed = True
         self._changed()
+
+    def _list_menu(self, pos) -> None:
+        row = self.parts.table.rowAt(pos.y())
+        if row >= 0:
+            self._part_menu(row, 0, self.parts.table.viewport().mapToGlobal(pos))
+
+    def _part_menu(self, row: int, copy: int, at) -> None:
+        self.parts.select_row(row)
+        if not self.busy():
+            self.part_menu(row, copy).exec(at)
+
+    def part_menu(self, row: int, copy: int) -> QMenu:
+        """What can be done with one copy of a part, from the plate or the list."""
+        info = self.parts.info(row)
+        spin = self.parts.table.cellWidget(row, 2)
+        menu = QMenu(self)
+        menu.addAction("Duplicate", lambda: spin.setValue(spin.value() + 1))
+        if copy < len(info.spots):
+            x, y, z, turn = info.spots[copy]
+            menu.addAction("Drop to the floor", lambda: self._place(row, copy, (x, y, 0.0, turn)))
+            menu.addAction("Centre on the plate", lambda: self._place(row, copy, (0.0, 0.0, z, turn)))
+        menu.addAction("Pack everything", lambda: self.pack(False))
+        menu.addSeparator()
+        if spin.value() > 1:
+            menu.addAction("Remove this copy", lambda: self._remove_copy(row, copy))
+        menu.addAction("Remove model", self.parts.remove_selected)
+        return menu
+
+    def _place(self, row: int, copy: int, spot) -> None:
+        self.parts.info(row).spots[copy] = spot
+        self._move_done()
+        self._refresh_plate()
+
+    def _remove_copy(self, row: int, copy: int) -> None:
+        spots = self.parts.info(row).spots
+        if copy < len(spots):
+            del spots[copy]
+        spin = self.parts.table.cellWidget(row, 2)
+        spin.setValue(spin.value() - 1)
 
     def _picking_changed(self, on: bool) -> None:
         self.model_view.set_picking(on)

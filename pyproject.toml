@@ -28,7 +28,8 @@ dependencies = [
     "trimesh>=4.0,<6",   # PySLM 0.6 uses Path.to_planar, deprecated in trimesh
     "numpy>=1.24",
     "scipy>=1.10",
-    "manifold3d>=3.0",    # finding which solids in a model touch
+    "manifold3d>=3.0",                 # finding which solids in a model touch
+    "fast-simplification>=0.1.7",     # lighter meshes for drawing that keep their shape
     "lxml>=4.9",          # trimesh needs it to read .3mf
 ]
 

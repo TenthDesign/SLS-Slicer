@@ -11,25 +11,17 @@ from ..nesting import Spot, turn_matrix
 from ..orient import Angles, rotate_mesh
 from ..part import place_on_platform
 
-DISPLAY_FACES = 6000  # triangles per part in the views
+DISPLAY_FACES = 8000  # triangles per part in the views
 FINE_FACES = 3000  # splitting long triangles may always go up to this many
 
 
 def simplified(mesh: trimesh.Trimesh, faces: int = DISPLAY_FACES) -> trimesh.Trimesh:
-    """A lighter copy of `mesh` for drawing: vertices close together are merged
-    (vertex clustering) until about `faces` triangles are left."""
+    """A lighter copy of `mesh` for drawing, about `faces` triangles. Edges are
+    collapsed where that changes the shape least (quadric error), so thin walls,
+    frames and holes stay what they are."""
     if len(mesh.faces) <= faces:
         return mesh.copy()
-    cell = float(np.sqrt(mesh.area / faces)) * 1.3
-    best = mesh
-    for _ in range(5):
-        vertices, kept = _cluster(mesh.vertices, mesh.faces, cell)
-        if len(kept) and (best is mesh or len(kept) <= len(best.faces) or len(best.faces) > faces):
-            best = trimesh.Trimesh(vertices, kept, process=False)
-        if len(kept) <= faces * 1.25:
-            break
-        cell *= np.sqrt(len(kept) / faces)
-    return best if best is not mesh else mesh.copy()
+    return mesh.simplify_quadric_decimation(face_count=faces)
 
 
 def for_drawing(mesh: trimesh.Trimesh, faces: int = DISPLAY_FACES) -> trimesh.Trimesh:
@@ -45,18 +37,22 @@ def for_drawing(mesh: trimesh.Trimesh, faces: int = DISPLAY_FACES) -> trimesh.Tr
     return m
 
 
-def _cluster(vertices: np.ndarray, faces: np.ndarray, cell: float) -> tuple[np.ndarray, np.ndarray]:
-    keys = np.floor((vertices - vertices.min(axis=0)) / cell).astype(np.int64)
-    span = keys.max(axis=0) + 1
-    flat = (keys[:, 0] * span[1] + keys[:, 1]) * span[2] + keys[:, 2]
-    _, cluster = np.unique(flat, return_inverse=True)
-    merged = np.zeros((cluster.max() + 1, 3))
-    np.add.at(merged, cluster, vertices)
-    merged /= np.bincount(cluster)[:, None]
-    f = cluster[faces]
-    f = f[(f[:, 0] != f[:, 1]) & (f[:, 1] != f[:, 2]) & (f[:, 0] != f[:, 2])]
-    _, first = np.unique(np.sort(f, axis=1), axis=0, return_index=True)
-    return merged, f[np.sort(first)]
+def creases(mesh: trimesh.Trimesh, angle: float = 30.0) -> np.ndarray:
+    """(n, 3) bools: which sides of each face are a sharp edge of the part. Side i
+    runs from corner i to corner i + 1."""
+    welded = mesh.copy()
+    welded.merge_vertices()
+    out = np.zeros((len(mesh.faces), 3), bool)
+    if len(welded.faces) != len(mesh.faces) or not len(welded.face_adjacency):
+        return out
+    sharp = welded.face_adjacency_angles > np.radians(angle)
+    for pair, edge in zip(welded.face_adjacency[sharp], welded.face_adjacency_edges[sharp]):
+        for f in pair:
+            corners = welded.faces[f]
+            for i in range(3):
+                if {corners[i], corners[(i + 1) % 3]} == set(edge):
+                    out[f, i] = True
+    return out
 
 
 def posed(mesh: trimesh.Trimesh, rotation: Angles, scale: float) -> trimesh.Trimesh:
