@@ -84,8 +84,8 @@ def required_macos(app: str) -> tuple[tuple[int, int], str, list[tuple[tuple[int
             m = macho_min(path)
             if not m:
                 continue
-            rel = os.path.relpath(path, contents)
-            if any(part in rel.replace(os.sep, "/") for part in STAMPED_TOO_NEW):
+            rel = os.path.relpath(path, contents).replace(os.sep, "/")
+            if any(part in rel for part in STAMPED_TOO_NEW):
                 skipped.append((m, rel))
             elif m > newest:
                 newest, where = m, rel
