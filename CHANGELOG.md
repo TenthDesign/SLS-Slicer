@@ -5,6 +5,10 @@
 - The Mac app now says it needs macOS 15 or newer, which is what its parts were built for; before, it claimed
   macOS 11 and could fail to open on older systems with no message. Each release build checks this.
 - The install steps say to click Done, not Move to Trash, at the first "could not verify" prompt.
+- The README puts the one-line Terminal installer first for Macs, since it skips the security prompt, and the
+  `.dmg` window names the exact place to allow the app (Privacy & Security ▸ Open Anyway).
+- The release build can sign and notarize the Mac app with a Developer ID once the repo has the secrets; until then
+  nothing changes. See `docs/MAC_SIGNING.md`.
 
 ## 0.1.0 (2026-12-31)
 

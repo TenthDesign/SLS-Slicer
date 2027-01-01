@@ -29,6 +29,14 @@ jobs:
     env:
       QT_QPA_PLATFORM: offscreen
       ASSET: XeroForm-${{ matrix.name }}
+      # Apple signing and notarization. Empty until the repo has these secrets (docs/MAC_SIGNING.md);
+      # without them the Mac app is built exactly as before, signed only ad hoc.
+      MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
+      MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+      MACOS_SIGN_ID: ${{ secrets.MACOS_SIGN_ID }}
+      NOTARY_KEY_P8: ${{ secrets.NOTARY_KEY_P8 }}
+      NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+      NOTARY_ISSUER: ${{ secrets.NOTARY_ISSUER }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -46,6 +54,25 @@ jobs:
       - name: Build the app
         run: pyinstaller packaging/xeroform.spec --noconfirm
 
+      - name: Sign the app with a Developer ID (macOS, only when the secrets are set)
+        if: runner.os == 'macOS' && env.MACOS_CERT_P12 != ''
+        run: |
+          kc="$RUNNER_TEMP/sign.keychain-db"
+          security create-keychain -p "" "$kc"
+          security set-keychain-settings -lut 3600 "$kc"
+          security unlock-keychain -p "" "$kc"
+          echo "$MACOS_CERT_P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security import "$RUNNER_TEMP/cert.p12" -k "$kc" -P "$MACOS_CERT_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "" "$kc"
+          security list-keychains -d user -s "$kc" $(security list-keychains -d user | tr -d '"')
+          app="dist/Tenth Slicer.app"
+          sign() { codesign --force --timestamp --options runtime --entitlements packaging/entitlements.plist \
+                     --sign "$MACOS_SIGN_ID" "$1"; }
+          # inside out: every library and framework first, then the app itself
+          find "$app/Contents" -type f \( -name "*.dylib" -o -name "*.so" \) -print0 | while IFS= read -r -d '' f; do sign "$f"; done
+          find "$app/Contents" -type d -name "*.framework" -prune -print0 | while IFS= read -r -d '' f; do sign "$f"; done
+          sign "$app"
+          codesign --verify --deep --strict --verbose=2 "$app"
       - name: Check the build starts and slices (macOS)
         if: runner.os == 'macOS'
         # packaging/xeroform.spec names the app
@@ -66,14 +93,28 @@ jobs:
       - name: Package (macOS)
         if: runner.os == 'macOS'
         run: |
-          ditto -c -k --keepParent "dist/Tenth Slicer.app" "$ASSET.zip"
-          # a disk image too, with its own window: drag the app onto Applications.
+          # a disk image with its own window: drag the app onto Applications.
           # The background is drawn by tools/make_dmg_background.py, at 1x and 2x for Retina screens.
           pip install "dmgbuild>=1.6"
           tiffutil -cathidpicheck packaging/dmg/background.png packaging/dmg/background@2x.png -out dmg-background.tiff
           dmgbuild -s packaging/dmg/settings.py -D app="dist/Tenth Slicer.app" -D background=dmg-background.tiff \
             -D icon=packaging/xeroform.icns "Tenth Slicer" "Tenth-Slicer-${{ matrix.name }}.dmg"
           hdiutil verify "Tenth-Slicer-${{ matrix.name }}.dmg"
+      - name: Notarize (macOS, only when the secrets are set)
+        if: runner.os == 'macOS' && env.MACOS_CERT_P12 != '' && env.NOTARY_KEY_P8 != ''
+        run: |
+          dmg="Tenth-Slicer-${{ matrix.name }}.dmg"
+          codesign --force --timestamp --sign "$MACOS_SIGN_ID" "$dmg"
+          echo "$NOTARY_KEY_P8" | base64 --decode > "$RUNNER_TEMP/notary.p8"
+          xcrun notarytool submit "$dmg" --key "$RUNNER_TEMP/notary.p8" --key-id "$NOTARY_KEY_ID" \
+            --issuer "$NOTARY_ISSUER" --wait --timeout 30m
+          # staple the ticket so the app opens without a network check, in the .dmg and in the app for the zip
+          xcrun stapler staple "$dmg"
+          xcrun stapler staple "dist/Tenth Slicer.app"
+          spctl --assess --type open --context context:primary-signature --verbose "$dmg"
+      - name: Zip the app (macOS, for the one-line installer)
+        if: runner.os == 'macOS'
+        run: ditto -c -k --keepParent "dist/Tenth Slicer.app" "$ASSET.zip"
       - name: Package (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
