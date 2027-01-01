@@ -42,10 +42,11 @@ load models -> pack the build -> slice into layers -> outlines + laser fill -> p
 | Windows 10 or 11 (64-bit) | `XeroForm-Windows.zip` |
 | Linux (x86-64) | `XeroForm-Linux.tar.gz` |
 
-The app isn't code-signed yet, so on a Mac:
+The Mac app needs macOS 15 (Sequoia) or newer. It isn't code-signed yet, so on a Mac:
 
-1. Open the `.dmg` and drag **Tenth Slicer** onto **Applications**.
-2. Open it. When macOS says it "could not verify" the app, click **Done**.
+1. Open the `.dmg` and drag **Tenth Slicer** onto **Applications**. Wait for the copy to finish.
+2. Open it from Applications. When macOS says it "could not verify" the app, click **Done**. Don't click
+   **Move to Trash**: that deletes the app.
 3. Open **System Settings ▸ Privacy & Security**, click **Open Anyway** next to "Tenth Slicer was blocked", and
    confirm. macOS won't ask again.
 

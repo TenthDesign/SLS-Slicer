@@ -13,6 +13,11 @@ ROOT = os.path.abspath(os.path.join(SPECPATH, os.pardir))
 sys.path.insert(0, os.path.join(ROOT, "src"))
 from xeroform import __version__  # noqa: E402
 
+# The oldest macOS the Mac app runs on. The release builds on macOS 15 and some parts are
+# compiled there for 15 (pyclipr), so the app can't promise less. tools/check_mac_min_os.py
+# checks every built app against this.
+MAC_MIN_OS = "15.0"
+
 hidden = (
     [m for m in collect_submodules("pyslm") if "visualise" not in m]  # plotting needs matplotlib
     + collect_submodules("trimesh.exchange")  # file formats are imported lazily
@@ -60,6 +65,6 @@ if sys.platform == "darwin":
             "CFBundleDisplayName": "Tenth Slicer",
             "CFBundleShortVersionString": __version__,
             "NSHighResolutionCapable": True,
-            "LSMinimumSystemVersion": "11.0",
+            "LSMinimumSystemVersion": MAC_MIN_OS,
         },
     )

@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- The Mac app now says it needs macOS 15 or newer, which is what its parts were built for; before, it claimed
+  macOS 11 and could fail to open on older systems with no message. Each release build checks this.
+- The install steps say to click Done, not Move to Trash, at the first "could not verify" prompt.
+
 ## 0.1.0 (2026-12-31)
 
 First Tenth Slicer release. The Mac app also comes as a .dmg.

@@ -50,6 +50,9 @@ jobs:
         if: runner.os == 'macOS'
         # packaging/xeroform.spec names the app
         run: '"dist/Tenth Slicer.app/Contents/MacOS/XeroForm" --smoke-test'
+      - name: Check the app names the macOS it needs
+        if: runner.os == 'macOS'
+        run: python tools/check_mac_min_os.py "dist/Tenth Slicer.app"
       - name: Check the build starts and slices (Linux)
         if: runner.os == 'Linux'
         run: dist/XeroForm/XeroForm --smoke-test
