@@ -949,3 +949,29 @@ def test_advanced_settings_wait_until_asked_for(window, models):
     settings.advanced_button.setChecked(True)
     assert not settings.advanced.isHidden() and not window.part_settings.isHidden()
     assert MainWindow().settings.advanced_button.isChecked()  # remembered
+
+
+def test_packed_build_follows_the_gap_and_tightest_searches_longer(window, models, monkeypatch):
+    from xeroform.gui import window as module
+
+    wait(window.add_models([models[0]], [2]))
+    settle(window)
+    asked = []
+    real = module.pack_tight
+    monkeypatch.setattr(
+        module,
+        "pack_tight",
+        lambda *a, **k: asked.append((a[2], k["seconds"], k["pitch"])) or real(*a, **{**k, "seconds": 0.5}),
+    )
+    wait(window.pack())
+    assert asked == [(3.0, 20.0, 1.0)]
+    window.settings.spins["part_spacing"].setValue(6)  # no button to press: it packs again
+    settle(window)
+    assert asked[-1] == (6.0, 20.0, 1.0)
+    window.settings.tightest_pack.setChecked(True)
+    settle(window)
+    assert asked[-1] == (6.0, 180.0, 0.75) and window.settings.config().tightest_pack
+    window._move_done()  # placed by hand from here on: left alone
+    window.settings.spins["part_spacing"].setValue(4)
+    settle(window)
+    assert len(asked) == 3

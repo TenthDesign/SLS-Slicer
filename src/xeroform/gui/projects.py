@@ -130,6 +130,7 @@ class ProjectsMixin:
                 "These models were not found and are left out:\n\n" + "\n".join(p.path for p in missing),
             )
 
+        self.packed_for = None
         self.hand_placed = any(p.spots for p in found)  # saved places are always placed by hand
 
         def done():

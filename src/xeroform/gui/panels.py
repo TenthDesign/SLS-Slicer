@@ -44,6 +44,28 @@ def gui_defaults() -> SliceConfig:
 
 # (SliceConfig field, label, min, max, step, decimals, suffix, tooltip)
 NUMBER_FIELDS = {
+    "Spacing": [
+        (
+            "part_spacing",
+            "Gap between parts",
+            0,
+            100,
+            0.5,
+            1,
+            " mm",
+            "Gap kept between packed parts and to the chamber walls.",
+        ),
+        (
+            "hatch_distance",
+            "Gap between laser lines",
+            0.01,
+            5,
+            0.01,
+            3,
+            " mm",
+            "Distance between fill lines. Keep it below the laser spot size so lines overlap.",
+        ),
+    ],
     "Slicing": [
         (
             "layer_thickness",
@@ -54,16 +76,6 @@ NUMBER_FIELDS = {
             4,
             " mm",
             "Height of one powder layer. Thinner layers give finer detail but more layers to print.",
-        ),
-        (
-            "hatch_distance",
-            "Hatch spacing",
-            0.01,
-            5,
-            0.01,
-            3,
-            " mm",
-            "Distance between fill lines. Keep it below the laser spot size so lines overlap.",
         ),
         (
             "hatch_angle",
@@ -112,16 +124,6 @@ NUMBER_FIELDS = {
             3,
             " ×",
             "Multiply every model by this. Use 25.4 for models drawn in inches.",
-        ),
-        (
-            "part_spacing",
-            "Part spacing",
-            0,
-            100,
-            0.5,
-            1,
-            " mm",
-            "Gap kept between packed parts and to the chamber walls.",
         ),
     ],
     "Calibration": [
@@ -329,7 +331,10 @@ class PartsPanel(Card):
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(8)
         self.pack_all_button = soft_button(
-            "arrange", "Pack all", "Find the tightest build for every part. Takes about 20 seconds.", strong=True
+            "arrange",
+            "Pack all",
+            "Find the tightest build for every part. Takes about 20 seconds, or up to 3 minutes with tightest packing on.",
+            strong=True,
         )
         self.pack_ticked_button = soft_button(
             "check-mark",
@@ -597,6 +602,13 @@ class SettingsPanel(QWidget):
                 )
                 self.scan_order.currentTextChanged.connect(self.changed)
                 group.body.addLayout(field_row("Scan order", self.scan_order, self.scan_order.toolTip()))
+            if title == "Spacing":
+                self.tightest_pack = QCheckBox("Tightest packing (slower)")
+                self.tightest_pack.setToolTip(
+                    "Pack all and Pack ticked search for up to 3 minutes on a finer grid, instead of 20 seconds."
+                )
+                self.tightest_pack.toggled.connect(self.changed)
+                group.body.addWidget(self.tightest_pack)
             if title == "Placement":
                 self.allow_rotation = QCheckBox("Turn parts to fit more")
                 self.allow_rotation.setToolTip("Let the packer turn parts about Z.")
@@ -664,6 +676,7 @@ class SettingsPanel(QWidget):
             "scan_order": self.scan_order.currentText(),
             "allow_rotation": self.allow_rotation.isChecked(),
             "tip_parts": self.tip_parts.isChecked(),
+            "tightest_pack": self.tightest_pack.isChecked(),
             "use_volume": self.use_volume.isChecked(),
             "volume": tuple(s.value() for s in self.volume),
         }
@@ -676,6 +689,7 @@ class SettingsPanel(QWidget):
             self.scan_order.setCurrentText(state["scan_order"])
             self.allow_rotation.setChecked(state["allow_rotation"])
             self.tip_parts.setChecked(state["tip_parts"])
+            self.tightest_pack.setChecked(state["tightest_pack"])
             self.use_volume.setChecked(state["use_volume"])
             for spin, v in zip(self.volume, state["volume"]):
                 spin.setValue(v)
@@ -699,6 +713,7 @@ class SettingsPanel(QWidget):
                 "scan_order": self.scan_order.currentText(),
                 "allow_rotation": self.allow_rotation.isChecked(),
                 "tip_parts": self.tip_parts.isChecked(),
+                "tightest_pack": self.tightest_pack.isChecked(),
                 "build_volume": volume,
             }
         )
@@ -712,6 +727,7 @@ class SettingsPanel(QWidget):
             self.scan_order.setCurrentText(config.scan_order)
             self.allow_rotation.setChecked(config.allow_rotation)
             self.tip_parts.setChecked(config.tip_parts)
+            self.tightest_pack.setChecked(config.tightest_pack)
             self.use_volume.setChecked(config.build_volume is not None)
             for spin, v in zip(self.volume, config.build_volume or PLACEHOLDER_VOLUME):
                 spin.setValue(v)
